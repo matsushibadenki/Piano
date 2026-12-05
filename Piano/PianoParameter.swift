@@ -10,6 +10,8 @@ enum PianoParameter: UInt32, CaseIterable {
     case inharmonicity = 6
     case resonance = 7
     case volume = 8
+    case filterCutoff = 9
+    case filterSlope = 10
 
     var identifier: String {
         switch self {
@@ -23,7 +25,7 @@ enum PianoParameter: UInt32, CaseIterable {
         switch self {
         case .reverb: 30
         case .body: 45
-        case .resonance: 100
+        case .resonance, .filterCutoff, .filterSlope: 100
         default: 50
         }
     }
@@ -39,10 +41,25 @@ enum PianoParameter: UInt32, CaseIterable {
         case .inharmonicity: "Inharmonicity"
         case .resonance: "Resonance"
         case .volume: "Volume"
+        case .filterCutoff: "Filter cutoff"
+        case .filterSlope: "Filter slope"
         }
     }
 
-    var step: Double { self == .unison || self == .inharmonicity ? 50 : 1 }
+    var step: Int {
+        switch self {
+        case .unison, .inharmonicity: 50
+        case .filterSlope: 100
+        default: 1
+        }
+    }
+
+    func boundedPercent(_ percent: Float) -> Float {
+        let clamped = min(100, max(0, percent))
+        guard step > 1 else { return clamped }
+        let interval = Float(step)
+        return (clamped / interval).rounded() * interval
+    }
 
     var storageKey: String { identifier + "Percent" }
 }
@@ -61,11 +78,12 @@ final class PianoParameters: Sendable {
         values[Int(parameter.rawValue)].percent.load(ordering: .relaxed)
     }
 
-    func set(_ parameter: PianoParameter, _ percent: Float) {
-        guard percent.isFinite else { return }
-        let clamped = min(100, max(0, percent))
-        let amount = parameter.step == 50 ? (clamped / 50).rounded() * 50 : clamped
+    @discardableResult
+    func set(_ parameter: PianoParameter, _ percent: Float) -> Float? {
+        guard percent.isFinite else { return nil }
+        let amount = parameter.boundedPercent(percent)
         values[Int(parameter.rawValue)].percent.store(amount, ordering: .relaxed)
+        return amount
     }
 
     func apply(to model: PianoModel) {

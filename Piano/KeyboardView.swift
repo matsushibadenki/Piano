@@ -47,6 +47,7 @@ struct KeyboardLayout {
 }
 
 struct KeyboardView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
     let layout: KeyboardLayout
     let pressed: Set<Int>
@@ -88,13 +89,18 @@ struct KeyboardView: View {
         // Two pixels across adjacent insets leave a full visible pixel
         // even when the key boundary falls between display pixels.
         let keyInset = max(miniature ? 0.4 : 0.6, 1 / displayScale)
-        return UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius)
+        let shape = UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius)
+        return shape
             .fill(LinearGradient(
-                colors: down ? [gold.opacity(0.75), gold] : black
-                    ? [Color(white: 0.11), Color(white: 0.23)]
+                colors: black ? [Color(white: 0.11), Color(white: 0.23)]
                     : [Color(red: 0.85, green: 0.82, blue: 0.76), Color(red: 0.99, green: 0.97, blue: 0.92)],
                 startPoint: .top, endPoint: .bottom
             ))
+            .overlay {
+                shape.fill(LinearGradient(colors: [gold.opacity(0.75), gold],
+                                          startPoint: .top, endPoint: .bottom))
+                    .opacity(down ? 1 : 0)
+            }
             .padding(.horizontal, black ? 0 : keyInset)
             .shadow(color: .black.opacity(black ? 0.4 : 0), radius: 3, y: 3)
             .overlay(alignment: .bottom) {
@@ -106,6 +112,8 @@ struct KeyboardView: View {
                         .padding(.bottom, miniature ? 5 : 13)
                 }
             }
+            .scaleEffect(x: 1, y: down && !reduceMotion ? 0.97 : 1, anchor: .top)
+            .animation((down ? PianoMotion.keyPress : .keyRelease).animation(reduceMotion: reduceMotion), value: down)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: noteName(note)))
             .accessibilityAddTraits(.isButton)

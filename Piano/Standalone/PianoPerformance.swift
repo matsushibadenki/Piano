@@ -1,0 +1,105 @@
+import CoreMIDI
+import Foundation
+
+/// Resolves touch, accessibility and external MIDI into events for one instrument.
+struct PianoPerformance {
+    private struct MIDIKey: Hashable {
+        let source: MIDIEndpointRef
+        let channel: Int
+        let note: Int
+    }
+
+    var velocity = 60.0
+    var pedal = 0.0
+    var softPedal = false
+
+    private var touches: Set<Int> = []
+    private var accessibilityNotes: [Int: UUID] = [:]
+    private var midiKeys: Set<MIDIKey> = []
+    private var midiDampers: [MIDIEndpointRef: Int] = [:]
+    private var midiSoftPedals: Set<MIDIEndpointRef> = []
+
+    var pressed: Set<Int> {
+        touches.union(accessibilityNotes.keys).union(midiKeys.map(\.note))
+    }
+
+    var damper: Float {
+        max(Float(pedal) / 100, Float(midiDampers.values.max() ?? 0) / 127)
+    }
+
+    private var soft: Bool { softPedal || !midiSoftPedals.isEmpty }
+
+    private func releaseIfUnheld(_ note: Int, send: (PianoEvent) -> Void) {
+        if !touches.contains(note), accessibilityNotes[note] == nil, !midiKeys.contains(where: { $0.note == note }) {
+            send(.noteOff(note))
+        }
+    }
+
+    mutating func updateTouches(_ notes: Set<Int>, send: (PianoEvent) -> Void) {
+        let previous = touches
+        touches = notes
+        for note in previous.subtracting(notes) { releaseIfUnheld(note, send: send) }
+        for note in notes.subtracting(previous) { send(.noteOn(note, velocity: Float(velocity) / 100, soft: soft)) }
+    }
+
+    mutating func beginAccessibleNote(_ note: Int, send: (PianoEvent) -> Void) -> UUID {
+        let token = UUID()
+        accessibilityNotes[note] = token
+        send(.noteOn(note, velocity: Float(velocity) / 100, soft: soft))
+        return token
+    }
+
+    mutating func endAccessibleNote(_ note: Int, token: UUID, send: (PianoEvent) -> Void) {
+        guard accessibilityNotes[note] == token else { return }
+        accessibilityNotes[note] = nil
+        releaseIfUnheld(note, send: send)
+    }
+
+    mutating func releaseLocalKeys(send: (PianoEvent) -> Void) {
+        let released = touches.union(accessibilityNotes.keys)
+        touches.removeAll()
+        accessibilityNotes.removeAll()
+        for note in released { releaseIfUnheld(note, send: send) }
+    }
+
+    mutating func receive(_ event: PianoMIDI, from source: MIDIEndpointRef, send: (PianoEvent) -> Void) {
+        switch event {
+        case let .press(channel, note, velocity):
+            midiKeys.insert(MIDIKey(source: source, channel: channel, note: note))
+            send(.noteOn(note, velocity: Float(velocity) / 127, soft: soft))
+        case let .release(channel, note):
+            if midiKeys.remove(MIDIKey(source: source, channel: channel, note: note)) != nil {
+                releaseIfUnheld(note, send: send)
+            }
+        case let .damper(value):
+            midiDampers[source] = value
+            send(.damper(damper))
+        case let .soft(down):
+            if down { midiSoftPedals.insert(source) } else { midiSoftPedals.remove(source) }
+        case .panic:
+            disconnect(source, send: send)
+        }
+    }
+
+    mutating func disconnect(_ source: MIDIEndpointRef, send: (PianoEvent) -> Void) {
+        let released = midiKeys.filter { $0.source == source }
+        midiKeys.subtract(released)
+        for note in Set(released.map(\.note)) { releaseIfUnheld(note, send: send) }
+        midiDampers[source] = nil
+        midiSoftPedals.remove(source)
+        send(.damper(damper))
+    }
+
+    mutating func clearKeys() {
+        touches.removeAll()
+        accessibilityNotes.removeAll()
+        midiKeys.removeAll()
+    }
+
+    mutating func resetInputs() {
+        clearKeys()
+        midiDampers.removeAll()
+        midiSoftPedals.removeAll()
+        pedal = 0
+    }
+}

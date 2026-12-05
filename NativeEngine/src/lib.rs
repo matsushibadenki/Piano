@@ -1,10 +1,44 @@
-use piano_engine::{design::Unison, engine::Engine, post::BassBoost};
+mod low_pass;
+
+use low_pass::LowPass;
+use piano_engine::{design::Unison, engine::Engine};
 use std::ptr;
+
+// Stable AU parameter addresses, shared with Swift's PianoParameter.
+mod address {
+    pub const REVERB: usize = 0;
+    pub const BODY: usize = 1;
+    pub const HAMMER: usize = 2;
+    pub const BRIGHTNESS: usize = 3;
+    pub const DECAY: usize = 4;
+    pub const UNISON: usize = 5;
+    pub const INHARMONICITY: usize = 6;
+    pub const RESONANCE: usize = 7;
+    pub const VOLUME: usize = 8;
+    pub const FILTER_CUTOFF: usize = 9;
+    pub const FILTER_SLOPE: usize = 10;
+}
+
+const BASE_GAIN: f64 = 0.013_f32 as f64;
+const BASE_HARDNESS: f64 = 0.45_f32 as f64;
+const DEFAULT_TARGETS: [f64; 11] = [
+    0.30_f32 as f64,
+    0.45_f32 as f64,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    1.0,
+    0.5,
+    1.0,
+    1.0,
+];
 
 pub struct PianoF1 {
     engine: Engine,
-    output: BassBoost,
-    targets: [f64; 9],
+    low_pass: LowPass,
+    targets: [f64; 11],
     control_step: f64,
 }
 
@@ -12,33 +46,37 @@ pub struct PianoF1 {
 pub extern "C" fn piano_f1_create(sample_rate: f64) -> *mut PianoF1 {
     let mut engine = Engine::with_unison(sample_rate, Unison::Acoustic);
 
-    // Match the remaining voicing defaults in web/index.html and pushSettings() in web/main.js. The worklet
-    // passes these values through an f32 ABI before the DSP sees them.
-    engine.gain = 0.013_f32 as f64;
-    engine.set_hardness(0.45_f32 as f64);
-    engine.room_amount = 0.30_f32 as f64;
+    engine.gain = BASE_GAIN;
+    engine.set_hardness(BASE_HARDNESS);
+    engine.room_amount = DEFAULT_TARGETS[address::REVERB];
     engine.knock = 0.8_f32 as f64;
-    engine.body = 0.45_f32 as f64;
+    engine.body = DEFAULT_TARGETS[address::BODY];
     engine.prepare_voicings();
 
     Box::into_raw(Box::new(PianoF1 {
         engine,
-        output: BassBoost::new(sample_rate),
-        targets: [0.30_f32 as f64, 0.45_f32 as f64, 0.5, 0.5, 0.5, 0.5, 0.5, 1.0, 0.5],
+        low_pass: LowPass::new(sample_rate),
+        targets: DEFAULT_TARGETS,
         control_step: -1.0 / (0.025 * sample_rate),
     }))
 }
 
-// The Swift audio worker owns this handle. Only the source node calls the
-// event and render functions, and it keeps the handle alive until it stops.
+// Each standalone or AU renderer owns one handle and serializes events with rendering.
 #[no_mangle]
 pub unsafe extern "C" fn piano_f1_destroy(piano: *mut PianoF1) {
     drop(Box::from_raw(piano));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn piano_f1_note_on(piano: *mut PianoF1, note: u32, velocity: f32, soft: bool) {
-    (*piano).engine.note_on_with_soft_pedal(note as usize, velocity as f64, soft);
+pub unsafe extern "C" fn piano_f1_note_on(
+    piano: *mut PianoF1,
+    note: u32,
+    velocity: f32,
+    soft: bool,
+) {
+    (*piano)
+        .engine
+        .note_on_with_soft_pedal(note as usize, velocity as f64, soft);
 }
 
 #[no_mangle]
@@ -53,7 +91,9 @@ pub unsafe extern "C" fn piano_f1_sustain(piano: *mut PianoF1, position: f32) {
 
 #[no_mangle]
 pub unsafe extern "C" fn piano_f1_all_off(piano: *mut PianoF1) {
-    (*piano).engine.all_off();
+    let piano = &mut *piano;
+    piano.engine.all_off();
+    piano.low_pass.reset();
 }
 
 #[no_mangle]
@@ -69,12 +109,16 @@ pub unsafe extern "C" fn piano_f1_set_parameter(piano: *mut PianoF1, address: u3
     }
     piano.targets[index] = value;
     match index {
-        2 => piano.engine.set_hardness(0.45_f32 as f64 * 2f64.powf((value - 0.5) * 2.0)),
-        4 => piano.engine.set_decay(2f64.powf((value - 0.5) * 1.6)),
-        5 | 6 => piano.engine.select_voicing(
-            (piano.targets[6] * 2.0).round() as usize,
-            (piano.targets[5] * 2.0).round() as usize,
+        address::HAMMER => piano
+            .engine
+            .set_hardness(BASE_HARDNESS * 2f64.powf((value - 0.5) * 2.0)),
+        address::DECAY => piano.engine.set_decay(2f64.powf((value - 0.5) * 1.6)),
+        address::UNISON | address::INHARMONICITY => piano.engine.select_voicing(
+            (piano.targets[address::INHARMONICITY] * 2.0).round() as usize,
+            (piano.targets[address::UNISON] * 2.0).round() as usize,
         ),
+        address::FILTER_CUTOFF => piano.low_pass.set_cutoff(value),
+        address::FILTER_SLOPE => piano.low_pass.set_four_pole(value >= 0.5),
         _ => {}
     }
 }
@@ -95,26 +139,35 @@ pub unsafe extern "C" fn piano_f1_render(
     right: *mut f32,
     frames: u32,
 ) {
-    let PianoF1 { engine, output, targets, control_step } = &mut *piano;
-    let volume = 0.013_f32 as f64 * (2.0 * targets[8]).powi(2);
-    let brightness = 2.0 * targets[3] - 1.0;
+    let PianoF1 {
+        engine,
+        low_pass,
+        targets,
+        control_step,
+    } = &mut *piano;
+    let volume = BASE_GAIN * (2.0 * targets[address::VOLUME]).powi(2);
+    let brightness = 2.0 * targets[address::BRIGHTNESS] - 1.0;
     // Use the web AudioWorklet's 128-frame quantum even if Core Audio
     // requests a larger buffer.
     let mut offset = 0;
     let frames = frames as usize;
     while offset < frames {
         let count = (frames - offset).min(128);
-        if engine.room_amount != targets[0] || engine.body != targets[1] ||
-            engine.brightness != brightness || engine.sympathetic != targets[7] || engine.gain != volume {
+        if engine.room_amount != targets[address::REVERB]
+            || engine.body != targets[address::BODY]
+            || engine.brightness != brightness
+            || engine.sympathetic != targets[address::RESONANCE]
+            || engine.gain != volume
+        {
             let step = 1.0 - (*control_step * count as f64).exp();
-            engine.room_amount = smooth(engine.room_amount, targets[0], step);
-            engine.body = smooth(engine.body, targets[1], step);
+            engine.room_amount = smooth(engine.room_amount, targets[address::REVERB], step);
+            engine.body = smooth(engine.body, targets[address::BODY], step);
             engine.brightness = smooth(engine.brightness, brightness, step);
-            engine.sympathetic = smooth(engine.sympathetic, targets[7], step);
+            engine.sympathetic = smooth(engine.sympathetic, targets[address::RESONANCE], step);
             engine.gain = smooth(engine.gain, volume, step);
         }
         engine.process(count);
-        output.process(&mut engine.out_l[..count], &mut engine.out_r[..count]);
+        low_pass.process(&mut engine.out_l[..count], &mut engine.out_r[..count]);
         ptr::copy_nonoverlapping(engine.out_l.as_ptr(), left.add(offset), count);
         ptr::copy_nonoverlapping(engine.out_r.as_ptr(), right.add(offset), count);
         offset += count;

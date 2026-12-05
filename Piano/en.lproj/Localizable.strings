@@ -29,3 +29,15 @@
 "Click or drag across any of the 88 keys. Drag a sound knob up or down to adjust it. Double-click it to reset. Use the damper slider and soft pedal to shape the sound." = "Click or drag across any of the 88 keys. Drag a sound knob up or down to adjust it. Double-click it to reset. Use the damper slider and soft pedal to shape the sound.";
 "Language" = "Language";
 "System default" = "System default";
+
+"Filter cutoff" = "Filter cutoff";
+"MIDI file" = "MIDI file";
+"Open MIDI file" = "Open MIDI file";
+"Play MIDI file" = "Play MIDI file";
+"Stop MIDI playback" = "Stop MIDI playback";
+"Could not open MIDI file" = "Could not open MIDI file";
+"Choose a standard MIDI file with playable piano notes." = "Choose a standard MIDI file with playable piano notes.";
+"MIDI playback position" = "MIDI playback position";
+"%@ of %@" = "%@ of %@";
+"Filter slope" = "Filter slope";
+"Low-pass filter. At 100%, the filter is bypassed." = "Low-pass filter. At 100%, the filter is bypassed.";

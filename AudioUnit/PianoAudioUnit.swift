@@ -29,25 +29,26 @@ final class PianoAudioUnit: AUAudioUnit {
 
         let bundle = Bundle(for: PianoAUFactory.self)
         let controls = PianoParameter.allCases.map { control in
+            let isSlope = control == .filterSlope
             let parameter = AUParameterTree.createParameter(
                 withIdentifier: control.identifier,
                 name: NSLocalizedString(control.title, bundle: bundle, comment: ""),
-                address: AUParameterAddress(control.rawValue), min: 0, max: 100, unit: .percent,
+                address: AUParameterAddress(control.rawValue), min: 0, max: isSlope ? 1 : 100, unit: isSlope ? .indexed : .percent,
                 unitName: nil, flags: [.flag_IsReadable, .flag_IsWritable],
-                valueStrings: nil, dependentParameters: nil
+                valueStrings: isSlope ? ["12 dB/oct", "24 dB/oct"] : nil, dependentParameters: nil
             )
-            parameter.value = Float(control.defaultPercent)
+            parameter.value = Float(control.defaultPercent) / (isSlope ? 100 : 1)
             return parameter
         }
         let tree = AUParameterTree.createTree(withChildren: controls)
         tree.implementorValueObserver = { [parameters] parameter, value in
             if let control = UInt32(exactly: parameter.address).flatMap(PianoParameter.init(rawValue:)) {
-                parameters.set(control, value)
+                parameters.set(control, value * (control == .filterSlope ? 100 : 1))
             }
         }
         tree.implementorValueProvider = { [parameters] parameter in
             guard let control = UInt32(exactly: parameter.address).flatMap(PianoParameter.init(rawValue:)) else { return 0 }
-            return parameters.get(control)
+            return parameters.get(control) / (control == .filterSlope ? 100 : 1)
         }
         parameterTree = tree
     }
@@ -160,9 +161,9 @@ private final class InstrumentRender {
             case .parameter, .parameterRamp:
                 let parameter = current.pointee.parameter
                 if let address = UInt32(exactly: parameter.parameterAddress),
-                   let control = PianoParameter(rawValue: address), parameter.value.isFinite {
-                    parameters.set(control, parameter.value)
-                    model.setParameter(control, percent: parameters.get(control))
+                   let control = PianoParameter(rawValue: address),
+                   let percent = parameters.set(control, parameter.value * (control == .filterSlope ? 100 : 1)) {
+                    model.setParameter(control, percent: percent)
                 }
             default:
                 break

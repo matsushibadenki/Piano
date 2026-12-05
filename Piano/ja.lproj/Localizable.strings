@@ -29,3 +29,15 @@
 "Click or drag across any of the 88 keys. Drag a sound knob up or down to adjust it. Double-click it to reset. Use the damper slider and soft pedal to shape the sound." = "88鍵をクリックまたはドラッグして演奏できます。音色ノブは上下にドラッグで調整し、ダブルクリックで初期値に戻します。ダンパースライダーとソフトペダルで響きを変えられます。";
 "Language" = "言語";
 "System default" = "システム設定に従う";
+
+"Filter cutoff" = "カットオフ";
+"MIDI file" = "MIDIファイル";
+"Open MIDI file" = "MIDIファイルを開く";
+"Play MIDI file" = "MIDIファイルを再生";
+"Stop MIDI playback" = "MIDI再生を停止";
+"Could not open MIDI file" = "MIDIファイルを開けませんでした";
+"Choose a standard MIDI file with playable piano notes." = "ピアノで演奏できる音を含む標準MIDIファイルを選んでください。";
+"MIDI playback position" = "MIDI再生位置";
+"%@ of %@" = "%@ / %@";
+"Filter slope" = "フィルターの傾き";
+"Low-pass filter. At 100%, the filter is bypassed." = "ローパスフィルターです。100%でバイパスします。";

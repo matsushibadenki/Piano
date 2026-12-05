@@ -1,7 +1,7 @@
 import CoreMIDI
 
 /// MIDI 1.0 messages used by the standalone input and the Audio Unit.
-enum PianoMIDI {
+enum PianoMIDI: Sendable {
     case press(channel: Int, note: Int, velocity: Int)
     case release(channel: Int, note: Int)
     case damper(Int)

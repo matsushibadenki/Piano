@@ -4,7 +4,7 @@ Piano is an 88-key physical-modeling instrument for macOS, iOS, and iPadOS. It r
 
 ## Screenshots
 
-<img src="docs/screenshots/piano-macos.png" alt="Piano on macOS with nine rotary controls and the complete 88-key keyboard" width="780">
+<img src="docs/screenshots/piano-macos.png" alt="Piano on macOS with ten rotary controls, two filter slopes, and the complete 88-key keyboard" width="780">
 
 | English | 日本語 | 简体中文 |
 | :---: | :---: | :---: |
@@ -33,7 +33,11 @@ Piano requires macOS 15 or later, or iOS and iPadOS 18 or later. To build, insta
 2. Open `Piano.xcodeproj`. Select **Piano-macOS** for Mac or **Piano** for iPhone and iPad. Xcode builds and statically links the Rust audio engine.
 3. To run on a physical iPhone or iPad, select your development team under **Signing & Capabilities** for both the app and its AUv3 extension.
 
+To run the input and event queue regression tests, select **Product → Test** in the **Piano-macOS** scheme. Run the DSP tests with `cargo test --manifest-path NativeEngine/Cargo.toml --workspace --locked --offline`.
+
 ## Play
+
+Piano uses [Anime.js 5.0.0](https://github.com/juliangarnier/anime/releases/tag/v5.0.0) for the keyboard, control, and panel animation curves. The app bundles the library for offline use and respects the system Reduce Motion setting.
 
 - **Keyboard:** Mac displays all 88 keys, from A0 to C8. Click or drag across them to play. On iPhone and iPad, use multitouch and the arrows to change octaves. The upper slider sets hammer velocity for on-screen notes.
 - **Damper pedal:** The slider below the keys sets pedal travel from 0% to 100%. Its waveform button switches between fully released and fully depressed. Partial travel changes both note decay and sympathetic resonance.
@@ -53,7 +57,11 @@ Piano requires macOS 15 or later, or iOS and iPadOS 18 or later. To build, insta
 | Resonance | Sympathetic ringing of other strings |
 | Soundboard body | Low-mid radiation from the soundboard |
 | Room reverb | Reflections and decay from the modeled room |
+| Filter cutoff | Stereo Butterworth low-pass on the output, including room reverb |
+| Filter slope | 12 or 24 dB/oct (default: 24) |
 | Volume | Output level |
+
+Use the slope menu next to the MIDI file button to choose 12 or 24 dB/oct. Filter cutoff sweeps logarithmically from 80 Hz to 18 kHz over 0–95%. The final 5% fades to dry, with exact bypass at 100% (the default).
 
 Unison and inharmonicity have three settings (0%, 50%, and 100%). New strikes use the selected string design. Other settings have a continuous range in AUv3 and 1% steps in the app.
 
@@ -61,7 +69,9 @@ Unison and inharmonicity have three settings (0%, 50%, and 100%). New strikes us
 
 The standalone app automatically connects to available CoreMIDI sources. It responds to note velocity, continuous damper position (CC64), and the soft pedal (CC67).
 
-The app embeds the **Piano: Physical Modeling F1** AUv3 instrument. On Mac, launch `Piano.app` once, then select the instrument on a software instrument track in an AUv3-compatible DAW. On iPhone and iPad, select it in an AUv3-compatible host. The plug-in supports mono or stereo output at 44.1–96 kHz and exposes the same nine sound controls to the host.
+Use the music-note menu next to the damper pedal to open, play, or stop a Standard MIDI File (format 0 or 1). Playback follows tempo changes and uses the current piano settings. The transport shows elapsed time and song length. Drag the slider to seek, then release it to apply the new position. Playback restores the file’s damper and soft pedal state at the destination. Notes outside A0–C8 and the General MIDI percussion channel are skipped.
+
+The app embeds the **Piano: Physical Modeling F1** AUv3 instrument. On Mac, launch `Piano.app` once, then select the instrument on a software instrument track in an AUv3-compatible DAW. On iPhone and iPad, select it in an AUv3-compatible host. The plug-in supports mono or stereo output at 44.1–96 kHz and exposes the same sound controls to the host.
 
 On Mac you can validate the registered instrument with:
 
@@ -89,5 +99,6 @@ The high register is voiced for a stronger tonal core, with longer string afters
 
 - 🟢 [Done] F1 audio engine, 88-key range, half-pedaling, soft pedal, and room and soundboard controls
 - 🟢 [Done] Mac and iOS apps, external MIDI input, and AUv3
-- 🟠 [Next] Standard MIDI file import and playback
+- 🟢 [Done] Standard MIDI file import and playback with tempo changes and MIDI pedals
+- 🟢 [Done] Playback position, song length, and seeking with pedal restoration
 - ⭕️ [Pending] Physical MIDI hardware, additional DAW hosts, and on-device iPhone and iPad latency and listening tests

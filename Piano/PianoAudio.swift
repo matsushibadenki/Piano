@@ -1,108 +1,41 @@
 import AVFoundation
-import Synchronization
-
-/// Single producer (UI), single consumer (audio callback).
-private final class NoteQueue: @unchecked Sendable {
-    // The two low 7-bit fields hold the MIDI note and velocity percentage.
-    private static let softFlag = 1 << 14
-    private static let midiFlag = 1 << 15
-    private let capacity = 256
-    private let commands = UnsafeMutablePointer<Int>.allocate(capacity: 256)
-    private let read = Atomic<Int>(0)
-    private let write = Atomic<Int>(0)
-    private let reset = Atomic<Bool>(false)
-
-    deinit { commands.deallocate() }
-
-    func push(_ command: Int) {
-        let tail = write.load(ordering: .relaxed)
-        let next = (tail + 1) % capacity
-        if next == read.load(ordering: .acquiring) {
-            reset.store(true, ordering: .releasing)
-            return
-        }
-        commands[tail] = command
-        write.store(next, ordering: .releasing)
-    }
-
-    func noteOn(_ note: Int, velocity: Int, soft: Bool, midi: Bool = false) {
-        push(note + velocity * 128 + (soft ? Self.softFlag : 0) + (midi ? Self.midiFlag : 0))
-    }
-
-    func drain(into model: PianoModel) {
-        var head = read.load(ordering: .relaxed)
-        let tail = write.load(ordering: .acquiring)
-        if reset.exchange(false, ordering: .acquiringAndReleasing) {
-            read.store(tail, ordering: .releasing)
-            model.releaseAll()
-            return
-        }
-        while head != tail {
-            let command = commands[head]
-            switch command {
-            case -1: model.releaseAll()
-            case -102 ... -2: model.sustain(Float(-command - 2) / 100)
-            case -230 ... -103: model.sustain(Float(-command - 103) / 127)
-            case 0..<128: model.noteOff(command)
-            default:
-                let velocity = (command / 128) % 128
-                let maximum: Float = command & Self.midiFlag == 0 ? 100 : 127
-                model.noteOn(command % 128, velocity: Float(velocity) / maximum, soft: command & Self.softFlag != 0)
-            }
-            head = (head + 1) % capacity
-        }
-        read.store(head, ordering: .releasing)
-    }
-}
 
 @MainActor
 final class PianoAudio: ObservableObject {
     @Published private(set) var unavailable = false
+    @Published private(set) var ready = false
     private let worker = AudioEngineWorker()
-    private var queue = NoteQueue()
+    private var queue: PianoEventQueue?
     private var generation = 0
     private var starting = false
-    private var pedalCommand = -2
 
-    func start() {
+    func start(damper: Float) {
         guard !starting else { return }
         starting = true
         let request = generation
-        worker.start { [weak self] result in
+        let events = queue ?? PianoEventQueue(initialDamper: damper)
+        queue = events
+        worker.start(events: events, damper: damper) { [weak self] available in
             guard let self, self.generation == request else { return }
             self.starting = false
-            self.unavailable = result == nil
-            if let result, self.queue !== result {
-                self.queue = result
-                result.push(self.pedalCommand)
-            }
+            self.unavailable = !available
+            self.ready = available
+            if !available { self.queue = nil }
         }
     }
 
     func stop() {
         generation += 1
+        ready = false
         starting = false
-        queue = NoteQueue()
+        queue = nil
         worker.stop()
     }
 
-    func noteOn(_ note: Int, velocity: Int, soft: Bool) { queue.noteOn(note, velocity: velocity, soft: soft) }
-    func midiNoteOn(_ note: Int, velocity: Int, soft: Bool) { queue.noteOn(note, velocity: velocity, soft: soft, midi: true) }
-    func noteOff(_ note: Int) { queue.push(note) }
-    func sustain(_ percent: Int) {
-        pedalCommand = -2 - min(100, max(0, percent))
-        queue.push(pedalCommand)
+    func send(_ event: PianoEvent) {
+        queue?.push(event)
     }
 
-    func midiSustain(_ value: Int) {
-        pedalCommand = -103 - min(127, max(0, value))
-        queue.push(pedalCommand)
-    }
-
-    func releaseAll() {
-        pedalCommand = -2
-        queue.push(-1)
-    }
     func setParameter(_ parameter: PianoParameter, percent: Int) {
         worker.parameters.set(parameter, Float(percent))
     }
@@ -112,13 +45,12 @@ final class PianoAudio: ObservableObject {
 private final class AudioEngineWorker: @unchecked Sendable {
     private let lifecycle = DispatchQueue(label: "com.local.PhysicalPiano.audio", qos: .userInitiated)
     private var engine: AVAudioEngine?
-    private var notes: NoteQueue?
     let parameters = PianoParameters()
 
-    func start(completion: @escaping @MainActor @Sendable (NoteQueue?) -> Void) {
+    func start(events: PianoEventQueue, damper: Float, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         lifecycle.async {
-            let result = try? self.startEngine()
-            DispatchQueue.main.async { completion(result) }
+            let available = (try? self.startEngine(events: events, damper: damper)) == true
+            DispatchQueue.main.async { completion(available) }
         }
     }
 
@@ -126,17 +58,15 @@ private final class AudioEngineWorker: @unchecked Sendable {
         lifecycle.async {
             self.engine?.stop()
             self.engine = nil
-            self.notes = nil
             #if os(iOS)
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             #endif
         }
     }
 
-    private func startEngine() throws -> NoteQueue? {
-        if engine?.isRunning == true { return notes }
+    private func startEngine(events: PianoEventQueue, damper: Float) throws -> Bool {
+        if engine?.isRunning == true { return true }
         engine = nil
-        notes = nil
         let newEngine = AVAudioEngine()
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
@@ -148,10 +78,10 @@ private final class AudioEngineWorker: @unchecked Sendable {
         let deviceRate = newEngine.outputNode.outputFormat(forBus: 0).sampleRate
         #endif
         guard let format = AVAudioFormat(standardFormatWithSampleRate: min(48_000, max(44_100, deviceRate)), channels: 2) else {
-            return nil
+            return false
         }
-        let newQueue = NoteQueue()
         let model = PianoModel(sampleRate: format.sampleRate)
+        model.sustain(damper)
         let source = AVAudioSourceNode(format: format) { [parameters] _, _, count, data in
             let buffers = UnsafeMutableAudioBufferListPointer(data)
             guard buffers.count == 2,
@@ -160,7 +90,7 @@ private final class AudioEngineWorker: @unchecked Sendable {
                 return kAudio_ParamError
             }
             parameters.apply(to: model)
-            newQueue.drain(into: model)
+            events.drain { $0.apply(to: model) }
             model.render(left, right, frames: count)
             return noErr
         }
@@ -168,7 +98,17 @@ private final class AudioEngineWorker: @unchecked Sendable {
         newEngine.connect(source, to: newEngine.mainMixerNode, format: format)
         try newEngine.start()
         engine = newEngine
-        notes = newQueue
-        return newQueue
+        return true
+    }
+}
+
+private extension PianoEvent {
+    func apply(to model: PianoModel) {
+        switch self {
+        case let .noteOn(note, velocity, soft): model.noteOn(note, velocity: velocity, soft: soft)
+        case let .noteOff(note): model.noteOff(note)
+        case let .damper(position): model.sustain(position)
+        case .allOff: model.releaseAll()
+        }
     }
 }

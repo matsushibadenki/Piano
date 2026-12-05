@@ -1,5 +1,6 @@
 import CoreMIDI
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct PianoApp: App {
@@ -11,7 +12,7 @@ struct PianoApp: App {
         #if os(macOS)
         Window(Text(verbatim: language.windowTitle), id: "instrument") {
             PianoView()
-                .frame(minWidth: 560, minHeight: 310, maxHeight: 360)
+                .frame(minWidth: 600, minHeight: 310, maxHeight: 360)
         }
         .defaultSize(width: 960, height: 330)
         .windowResizability(.contentSize)
@@ -23,18 +24,19 @@ struct PianoApp: App {
 
 struct PianoView: View {
     @StateObject private var audio = PianoAudio()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @AppStorage("pianoLanguage") private var language = PianoLanguage.system
     @State private var midi = MIDIInput()
-    @State private var midiKeys: Set<MIDIKey> = []
-    @State private var midiDampers: [MIDIEndpointRef: Int] = [:]
-    @State private var midiSoftPedals: Set<MIDIEndpointRef> = []
+    @State private var performance = PianoPerformance()
     @State private var octave = 4
-    @State private var velocity = 60.0
-    @State private var pedal = 0.0
-    @State private var softPedal = false
-    @State private var touches: Set<Int> = []
-    @State private var accessibilityNotes: [Int: UUID] = [:]
+    @AppStorage(PianoParameter.filterSlope.storageKey) private var filterSlope = PianoParameter.filterSlope.defaultPercent
+    @StateObject private var filePlayer = MIDIFilePlayer()
+    @State private var midiFile: MIDIFile?
+    @State private var scrubPosition: TimeInterval?
+    @State private var importingMIDI = false
+    @State private var midiImportFailed = false
+    @State private var importTask: Task<Void, Never>?
     @State private var info = false
     @State private var visibleNotes = 14
     var playsAudio = true
@@ -44,12 +46,13 @@ struct PianoView: View {
     @ViewBuilder private var instrumentLayout: some View {
         #if os(macOS)
         VStack(spacing: 8) {
-            toneControls(columns: 9)
-            controls
+            toneControls(columns: Self.orderedControls.count)
+            controls.modifier(PianoReveal(delay: 0.035))
             retryAudio
             keyboard(layout: .full, showLabels: true, miniature: true)
                 .frame(minHeight: 76, idealHeight: 112, maxHeight: 112)
-            damperControl
+                .modifier(PianoReveal(delay: 0.07))
+            performanceControls.modifier(PianoReveal(delay: 0.105))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -62,19 +65,20 @@ struct PianoView: View {
                 let fitsOneRow = proxy.size.width - 32 >= fullToneRowWidth
                 if compact && !fitsOneRow {
                     ScrollView(.horizontal) {
-                        toneControls(columns: 9).frame(width: fullToneRowWidth)
+                        toneControls(columns: Self.orderedControls.count).frame(width: fullToneRowWidth)
                     }
                     .scrollIndicators(.hidden)
                 } else {
-                    toneControls(columns: fitsOneRow ? 9 : 5)
+                    toneControls(columns: fitsOneRow ? Self.orderedControls.count : 5)
                 }
                 retryAudio
-                controls
+                controls.modifier(PianoReveal(delay: 0.035))
                 keyboard(layout: KeyboardLayout(octave: octave, whiteCount: wide ? 14 : 7),
                          showLabels: !compact)
                     .frame(maxHeight: 460)
+                    .modifier(PianoReveal(delay: 0.07))
                     .id(KeyWindow(octave: octave, wide: wide))
-                damperControl
+                performanceControls.modifier(PianoReveal(delay: 0.105))
             }
             .frame(maxHeight: .infinity)
             .padding(.horizontal, 16)
@@ -103,25 +107,29 @@ struct PianoView: View {
                     let percent = UserDefaults.standard.object(forKey: parameter.storageKey) as? Int
                     audio.setParameter(parameter, percent: percent ?? parameter.defaultPercent)
                 }
-                midi.start(receive: receiveMIDI, disconnected: disconnectMIDI)
-                if phase == .active { audio.start() }
+                midi.start(receive: receiveMIDI) { source in
+                    performance.disconnect(source, send: audio.send)
+                }
+                if phase == .active { audio.start(damper: performance.damper) }
             }
             .onDisappear {
+                importTask?.cancel()
+                stopFilePlayback()
                 midi.stop()
+                performance.resetInputs()
+                audio.send(.allOff)
                 audio.stop()
             }
             .onChange(of: phase) { _, value in
                 if value == .active {
-                    if playsAudio { audio.start() }
+                    if playsAudio { audio.start(damper: performance.damper) }
                 } else {
                     releaseKeys()
                 #if os(iOS)
                     if value == .background {
-                        midiKeys.removeAll()
-                        midiDampers.removeAll()
-                        midiSoftPedals.removeAll()
-                        pedal = 0
-                        audio.releaseAll()
+                        stopFilePlayback()
+                        performance.resetInputs()
+                        audio.send(.allOff)
                         audio.stop()
                     }
                 #endif
@@ -133,11 +141,23 @@ struct PianoView: View {
             #if os(iOS)
                 guard phase == .active else { return }
             #endif
-                releaseKeys()
-                midiKeys.removeAll()
-                audio.releaseAll()
-                updateDamper()
-                audio.start()
+                if filePlayer.playing { stopFilePlayback() }
+                performance.clearKeys()
+                audio.send(.allOff)
+                audio.send(.damper(performance.damper))
+                audio.start(damper: performance.damper)
+            }
+            .fileImporter(isPresented: $importingMIDI, allowedContentTypes: [.midi]) { result in
+                guard case let .success(url) = result else {
+                    midiImportFailed = true
+                    return
+                }
+                importMIDI(url)
+            }
+            .alert("Could not open MIDI file", isPresented: $midiImportFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Choose a standard MIDI file with playable piano notes.")
             }
             .alert("Playing the piano", isPresented: $info) {
                 Button("OK", role: .cancel) {}
@@ -153,20 +173,21 @@ struct PianoView: View {
 
     @ViewBuilder private var retryAudio: some View {
         if audio.unavailable {
-            Button("Retry audio", systemImage: "speaker.slash") { audio.start() }
+            Button("Retry audio", systemImage: "speaker.slash") { audio.start(damper: performance.damper) }
                 .font(.callout)
         }
     }
 
     private func keyboard(layout: KeyboardLayout, showLabels: Bool, miniature: Bool = false) -> some View {
         KeyboardView(layout: layout,
-                     pressed: touches.union(accessibilityNotes.keys).union(midiKeys.map(\.note)),
+                     pressed: performance.pressed,
                      showLabels: showLabels, miniature: miniature,
-                     onTouches: updateTouches, onAccessibilityPlay: playAccessibleNote)
+                     onTouches: { performance.updateTouches($0, send: audio.send) },
+                     onAccessibilityPlay: playAccessibleNote)
     }
 
     private static let orderedControls: [PianoParameter] = [
-        .hammer, .brightness, .decay, .unison, .inharmonicity, .resonance, .body, .reverb, .volume
+        .hammer, .brightness, .decay, .unison, .inharmonicity, .resonance, .body, .reverb, .filterCutoff, .volume
     ]
 
     private func toneControls(columns: Int) -> some View {
@@ -175,10 +196,11 @@ struct PianoView: View {
                 let end = min(start + columns, Self.orderedControls.count)
                 HStack(spacing: 4) {
                     ForEach(Self.orderedControls[start..<end], id: \.self) { parameter in
-                        SoundKnob(parameter: parameter, tint: brass) {
+                        SoundKnob(parameter: parameter) {
                             audio.setParameter(parameter, percent: $0)
                         }
                         .frame(width: knobWidth(for: parameter))
+                        .modifier(PianoReveal(delay: Double(Self.orderedControls.firstIndex(of: parameter) ?? 0) * 0.012))
                     }
                     Spacer(minLength: 0)
                 }
@@ -230,15 +252,16 @@ struct PianoView: View {
             HStack(spacing: 5) {
                 Image(systemName: "speedometer")
                     .font(.footnote)
-                    .foregroundStyle(brass)
+                    .foregroundStyle(SynthControlFinish.amber)
                     .accessibilityHidden(true)
-                Slider(value: $velocity, in: 5...100, step: 1) {
+                Slider(value: $performance.velocity, in: 5...100, step: 1) {
                     Text("Velocity")
                 }
-                .accessibilityValue(Text(verbatim: "\(Int((velocity * 1.27).rounded()))"))
+                .tint(SynthControlFinish.amber)
+                .accessibilityValue(Text(verbatim: "\(Int((performance.velocity * 1.27).rounded()))"))
             }
 
-            pedalToggle("speaker.wave.1", label: "Soft pedal", isOn: $softPedal)
+            pedalToggle("speaker.wave.1", label: "Soft pedal", isOn: $performance.softPedal)
             HStack(spacing: 0) {
                 languageMenu
                 iconButton("info.circle", label: "Playing the piano") { info = true }
@@ -267,26 +290,169 @@ struct PianoView: View {
         .help(Text("Language"))
     }
 
-    private var damperControl: some View {
-        let percent = max(pedal, Double(externalDamper) * 100 / 127).formatted(.percent.scale(1).precision(.fractionLength(0)).locale(language.locale))
-        return HStack(spacing: 10) {
-            iconButton("waveform.path", label: "Toggle damper pedal") {
-                pedal = pedal == 0 ? 100 : 0
+    private var performanceControls: some View {
+        VStack(spacing: 3) {
+            if let midiFile {
+                midiTransport(midiFile)
             }
-            .background(pedal > 0 ? brass.opacity(0.18) : .white.opacity(0.06),
+            damperControl
+        }
+    }
+
+    private func midiTransport(_ file: MIDIFile) -> some View {
+        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+            let position = min(file.duration, scrubPosition ?? filePlayer.currentPosition)
+            let elapsed = playbackTime(position)
+            let total = playbackTime(file.duration)
+            HStack(spacing: 8) {
+                Text(verbatim: elapsed).accessibilityHidden(true)
+                Slider(value: Binding(
+                    get: { position },
+                    set: { value in
+                        if scrubPosition != nil {
+                            scrubPosition = value
+                        } else {
+                            seek(file, to: value)
+                        }
+                    }
+                ), in: 0...max(file.duration, 0.001)) {
+                    Text("MIDI playback position")
+                } onEditingChanged: { editing in
+                    if editing {
+                        scrubPosition = position
+                    } else if let target = scrubPosition {
+                        scrubPosition = nil
+                        seek(file, to: target)
+                    }
+                }
+                .tint(SynthControlFinish.amber)
+                .accessibilityValue(Text("\(elapsed) of \(total)"))
+                Text(verbatim: total).accessibilityHidden(true)
+            }
+            .font(SynthControlFinish.legend)
+            .foregroundStyle(SynthControlFinish.ink)
+        }
+    }
+
+    private func playbackTime(_ time: TimeInterval) -> String {
+        let seconds = Int(time)
+        if seconds >= 3600 {
+            return String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        }
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    private func seek(_ file: MIDIFile, to time: TimeInterval) {
+        filePlayer.seek(file, to: time, release: releaseFileInput,
+                        receive: receiveFileEvent, finished: releaseFileInput)
+    }
+
+    private var damperControl: some View {
+        let percent = performance.damper.formatted(.percent.precision(.fractionLength(0)).locale(language.locale))
+        return HStack(spacing: 10) {
+            midiFileMenu
+            filterSlopeMenu
+            iconButton("waveform.path", label: "Toggle damper pedal") {
+                performance.pedal = performance.pedal == 0 ? 100 : 0
+            }
+            .background(brass.opacity(0.06 + Double(performance.damper) * 0.22),
                         in: RoundedRectangle(cornerRadius: 12))
+            .animation(PianoMotion.control.animation(reduceMotion: reduceMotion), value: performance.damper)
             .accessibilityValue(Text(percent))
-            Slider(value: $pedal, in: 0...100, step: 1) {
+            Slider(value: $performance.pedal, in: 0...100, step: 1) {
                 Text("Damper pedal")
             }
+            .tint(SynthControlFinish.amber)
             .accessibilityValue(Text(percent))
             Text(percent)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(SynthControlFinish.legend)
+                .foregroundStyle(SynthControlFinish.muted)
                 .frame(minWidth: 42, alignment: .trailing)
                 .accessibilityHidden(true)
         }
-        .onChange(of: pedal) { _, _ in updateDamper() }
+        .onChange(of: performance.pedal) { _, _ in audio.send(.damper(performance.damper)) }
+    }
+
+    private var filterSlopeMenu: some View {
+        Menu {
+            Picker("Filter slope", selection: $filterSlope) {
+                Text(verbatim: "12 dB/oct").tag(0)
+                Text(verbatim: "24 dB/oct").tag(100)
+            }
+        } label: {
+            Label(filterSlope < 50 ? "12 dB/oct" : "24 dB/oct", systemImage: "line.3.horizontal.decrease")
+                .font(.caption.monospacedDigit())
+                .lineLimit(1)
+                .frame(minHeight: 44)
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.borderlessButton)
+        .foregroundStyle(brass)
+        .accessibilityLabel(Text("Filter slope"))
+        .accessibilityValue(Text(verbatim: filterSlope < 50 ? "12 dB/oct" : "24 dB/oct"))
+        .help(Text("Filter slope"))
+        .onChange(of: filterSlope, initial: true) { _, value in
+            audio.setParameter(.filterSlope, percent: value)
+        }
+    }
+
+    private var midiFileMenu: some View {
+        Menu {
+            if let midiFile {
+                Text(verbatim: midiFile.name)
+                if filePlayer.playing {
+                    Button("Stop MIDI playback", systemImage: "stop.fill", action: stopFilePlayback)
+                } else {
+                    Button("Play MIDI file", systemImage: "play.fill") {
+                        filePlayer.play(midiFile, receive: receiveFileEvent, finished: releaseFileInput)
+                    }
+                    .disabled(!audio.ready)
+                }
+            }
+            Button("Open MIDI file", systemImage: "folder") { importingMIDI = true }
+        } label: {
+            Image(systemName: filePlayer.playing ? "play.circle.fill" : "music.note.list")
+                .frame(width: 44, height: 44)
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.borderlessButton)
+        .foregroundStyle(brass)
+        .accessibilityLabel(Text("MIDI file"))
+        .help(Text("MIDI file"))
+    }
+
+    private func importMIDI(_ url: URL) {
+        importTask?.cancel()
+        importTask = Task { @MainActor in
+            let load = Task.detached(priority: .userInitiated) { try MIDIFile(url: url) }
+            do {
+                let file = try await withTaskCancellationHandler {
+                    try await load.value
+                } onCancel: {
+                    load.cancel()
+                }
+                try Task.checkCancellation()
+                stopFilePlayback()
+                midiFile = file
+            } catch {
+                if !Task.isCancelled { midiImportFailed = true }
+            }
+        }
+    }
+
+    private func stopFilePlayback() {
+        scrubPosition = nil
+        if filePlayer.playing { releaseFileInput() }
+        filePlayer.stop()
+    }
+
+    private func receiveFileEvent(_ event: PianoMIDI) {
+        // CoreMIDI's endpoint 0 is invalid and reserved here for file playback.
+        performance.receive(event, from: 0, send: audio.send)
+    }
+
+    private func releaseFileInput() {
+        performance.disconnect(0, send: audio.send)
     }
 
     private func pedalToggle(_ symbol: String, label: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
@@ -296,6 +462,7 @@ struct PianoView: View {
                 .frame(width: 44, height: 44)
                 .foregroundStyle(isOn.wrappedValue ? Color.black : brass)
                 .background(isOn.wrappedValue ? brass : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                .animation(PianoMotion.control.animation(reduceMotion: reduceMotion), value: isOn.wrappedValue)
         }
         .toggleStyle(.button)
         .buttonStyle(.plain)
@@ -314,7 +481,7 @@ struct PianoView: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PianoButtonStyle())
         .foregroundStyle(brass)
         .accessibilityLabel(Text(label))
     }
@@ -324,74 +491,22 @@ struct PianoView: View {
         octave = min(maximumOctave, max(0, octave + direction))
     }
 
-    private func updateTouches(_ notes: Set<Int>) {
-        for note in touches.subtracting(notes) where accessibilityNotes[note] == nil && !hasMIDIKey(note) { audio.noteOff(note) }
-        for note in notes.subtracting(touches) { audio.noteOn(note, velocity: Int(velocity), soft: softPedal || !midiSoftPedals.isEmpty) }
-        touches = notes
-    }
-
     private func releaseKeys() {
-        for note in touches.union(accessibilityNotes.keys) where !hasMIDIKey(note) { audio.noteOff(note) }
-        touches = []
-        accessibilityNotes = [:]
+        performance.releaseLocalKeys(send: audio.send)
     }
-
-    private var externalDamper: Int { midiDampers.values.max() ?? 0 }
-
-    private func updateDamper() {
-        if Double(externalDamper) * 100 / 127 > pedal {
-            audio.midiSustain(externalDamper)
-        } else {
-            audio.sustain(Int(pedal))
-        }
-    }
-
-    private func hasMIDIKey(_ note: Int) -> Bool { midiKeys.contains { $0.note == note } }
 
     private func receiveMIDI(_ source: MIDIEndpointRef, _ event: PianoMIDI) {
         #if os(iOS)
         guard phase != .background else { return }
         #endif
-        switch event {
-        case let .press(channel, note, velocity):
-            midiKeys.insert(MIDIKey(source: source, channel: channel, note: note))
-            audio.midiNoteOn(note, velocity: velocity, soft: softPedal || !midiSoftPedals.isEmpty)
-        case let .release(channel, note):
-            midiKeys.remove(MIDIKey(source: source, channel: channel, note: note))
-            releaseMIDINote(note)
-        case let .damper(value):
-            midiDampers[source] = value
-            updateDamper()
-        case let .soft(down):
-            if down { midiSoftPedals.insert(source) } else { midiSoftPedals.remove(source) }
-        case .panic:
-            disconnectMIDI(source)
-        }
-    }
-
-    private func disconnectMIDI(_ source: MIDIEndpointRef) {
-        let released = midiKeys.filter { $0.source == source }
-        midiKeys.subtract(released)
-        for note in Set(released.map(\.note)) { releaseMIDINote(note) }
-        midiDampers[source] = nil
-        midiSoftPedals.remove(source)
-        updateDamper()
-    }
-
-    private func releaseMIDINote(_ note: Int) {
-        guard !hasMIDIKey(note), !touches.contains(note), accessibilityNotes[note] == nil else { return }
-        audio.noteOff(note)
+        performance.receive(event, from: source, send: audio.send)
     }
 
     private func playAccessibleNote(_ note: Int) {
-        let token = UUID()
-        accessibilityNotes[note] = token
-        audio.noteOn(note, velocity: Int(velocity), soft: softPedal || !midiSoftPedals.isEmpty)
+        let token = performance.beginAccessibleNote(note, send: audio.send)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(340))
-            guard accessibilityNotes[note] == token else { return }
-            accessibilityNotes[note] = nil
-            if !touches.contains(note) && !hasMIDIKey(note) { audio.noteOff(note) }
+            performance.endAccessibleNote(note, token: token, send: audio.send)
         }
     }
 }
@@ -425,74 +540,95 @@ private enum PianoLanguage: String, CaseIterable {
     #endif
 }
 
+// Palette and rotary styling adapted from Synth's InstrumentFinish and FXKnob.
+private enum SynthControlFinish {
+    static let ink = Color(red: 0.83, green: 0.84, blue: 0.77)
+    static let muted = Color(red: 0.62, green: 0.66, blue: 0.64)
+    static let amber = Color(red: 1, green: 0.61, blue: 0.25)
+    static let legend = Font.system(size: 9, weight: .semibold, design: .monospaced)
+}
+
 private struct SoundKnob: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
     let parameter: PianoParameter
-    let tint: Color
     let update: (Int) -> Void
     @AppStorage private var percent: Int
     @State private var dragStart: Int?
 
-    init(parameter: PianoParameter, tint: Color, update: @escaping (Int) -> Void) {
+    init(parameter: PianoParameter, update: @escaping (Int) -> Void) {
         self.parameter = parameter
-        self.tint = tint
         self.update = update
         _percent = AppStorage(wrappedValue: parameter.defaultPercent, parameter.storageKey)
     }
 
-    private var value: Int { min(100, max(0, percent)) }
+    private var value: Int { Int(parameter.boundedPercent(Float(percent))) }
     private var readout: String { value.formatted(.percent.scale(1).locale(locale)) }
 
     var body: some View {
         let label = LocalizedStringKey(parameter.title)
         VStack(spacing: 1) {
             Text(label)
-                .font(.caption2.weight(.semibold))
+                .font(SynthControlFinish.legend)
+                .foregroundStyle(SynthControlFinish.ink)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             knob
-            Text(readout).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            Text(readout).font(SynthControlFinish.legend).foregroundStyle(SynthControlFinish.muted)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(label))
         .accessibilityValue(Text(readout))
         .accessibilityAdjustableAction { direction in
-            let step = max(2, Int(parameter.step))
+            let step = max(2, parameter.step)
             switch direction {
             case .increment: setValue(value + step)
             case .decrement: setValue(value - step)
             @unknown default: break
             }
         }
-        .help(Text(label))
+        .help(parameter == .filterCutoff ? Text("Low-pass filter. At 100%, the filter is bypassed.") : Text(label))
         .onChange(of: percent, initial: true) { _, value in update(value) }
     }
 
     private func setValue(_ requested: Int) {
-        let clamped = min(100, max(0, requested))
-        percent = Int((Double(clamped) / parameter.step).rounded() * parameter.step)
+        percent = Int(parameter.boundedPercent(Float(requested)))
     }
 
     private var knob: some View {
         ZStack {
-            ForEach(0...12, id: \.self) { tick in
-                Capsule()
-                    .fill(tick * 100 <= value * 12 ? tint : Color.white.opacity(0.22))
-                    .frame(width: 1, height: tick.isMultiple(of: 3) ? 4 : 2)
-                    .offset(y: -19.5)
-                    .rotationEffect(.degrees(Double(tick) * 22.5 - 135))
+            Canvas { context, size in
+                let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                for tick in 0...10 {
+                    let angle = Double(tick * 27 - 225) * .pi / 180
+                    let outerRadius: CGFloat = tick.isMultiple(of: 5) ? 21 : 19.5
+                    let dx = cos(angle)
+                    let dy = sin(angle)
+                    var mark = Path()
+                    mark.move(to: CGPoint(x: center.x + dx * 17, y: center.y + dy * 17))
+                    mark.addLine(to: CGPoint(x: center.x + dx * outerRadius, y: center.y + dy * outerRadius))
+                    context.stroke(mark, with: .color(SynthControlFinish.ink.opacity(0.62)), lineWidth: 1)
+                }
             }
             Circle()
-                .fill(LinearGradient(colors: [Color(white: 0.36), Color(white: 0.09), Color(white: 0.16)],
+                .fill(LinearGradient(colors: [.black, Color(white: 0.21), .black],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay { Circle().strokeBorder(.white.opacity(0.22), lineWidth: 1) }
+                .overlay { Circle().strokeBorder(.black, lineWidth: 1) }
+                .shadow(color: .black.opacity(0.65), radius: 2, x: 1, y: 2)
                 .frame(width: 31, height: 31)
+            Circle()
+                .fill(AngularGradient(colors: [Color(white: 0.75), Color(white: 0.25), .white,
+                                               Color(white: 0.35), Color(white: 0.75)], center: .center))
+                .frame(width: 19, height: 19)
             Capsule()
-                .fill(tint)
-                .frame(width: 2, height: 8)
-                .offset(y: -9)
+                .fill(SynthControlFinish.ink)
+                .frame(width: 1.5, height: 5)
+                .offset(y: -12)
                 .rotationEffect(.degrees(Double(value) * 2.7 - 135))
+                .animation(dragStart == nil ? PianoMotion.control.animation(reduceMotion: reduceMotion) : nil, value: value)
         }
+        .scaleEffect(dragStart != nil && !reduceMotion ? 0.94 : 1)
+        .animation(PianoMotion.control.animation(reduceMotion: reduceMotion), value: dragStart != nil)
         .frame(width: 44, height: 44)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 1).onChanged { event in
@@ -501,7 +637,7 @@ private struct SoundKnob: View {
             if parameter.step > 1 {
                 // Discrete controls advance by one detent with a short drag.
                 let detents = Int((event.translation.height / 16).rounded())
-                setValue(start - detents * Int(parameter.step))
+                setValue(start - detents * parameter.step)
             } else {
                 let delta = Int((event.translation.height / 1.5).rounded())
                 setValue(start - delta)
@@ -509,12 +645,6 @@ private struct SoundKnob: View {
         }.onEnded { _ in dragStart = nil })
         .onTapGesture(count: 2) { percent = parameter.defaultPercent }
     }
-}
-
-private struct MIDIKey: Hashable {
-    let source: MIDIEndpointRef
-    let channel: Int
-    let note: Int
 }
 
 private struct KeyWindow: Hashable {
