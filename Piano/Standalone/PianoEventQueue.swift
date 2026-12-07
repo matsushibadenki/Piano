@@ -4,6 +4,8 @@ enum PianoEvent: Equatable {
     case noteOn(Int, velocity: Float, soft: Bool)
     case noteOff(Int, velocity: Float = 0.5)
     case damper(Float)
+    case softPedal(Bool)
+    case sostenuto(Bool, capture: Bool = true)
     case allOff
 }
 
@@ -15,6 +17,8 @@ final class PianoEventQueue: @unchecked Sendable {
     private let write = Atomic<Int>(0)
     private let overflow = Atomic<Bool>(false)
     private let damper: Atomic<Float>
+    private let sostenuto = Atomic<Bool>(false)
+    private let softPedal = Atomic<Bool>(false)
 
     init(initialDamper: Float) {
         damper = Atomic(initialDamper)
@@ -30,7 +34,12 @@ final class PianoEventQueue: @unchecked Sendable {
     func push(_ event: PianoEvent) {
         switch event {
         case let .damper(position): damper.store(position, ordering: .relaxed)
-        case .allOff: damper.store(0, ordering: .relaxed)
+        case let .softPedal(down): softPedal.store(down, ordering: .relaxed)
+        case let .sostenuto(down, _): sostenuto.store(down, ordering: .relaxed)
+        case .allOff:
+            sostenuto.store(false, ordering: .relaxed)
+            damper.store(0, ordering: .relaxed)
+            softPedal.store(false, ordering: .relaxed)
         default: break
         }
         let tail = write.load(ordering: .relaxed)
@@ -52,6 +61,8 @@ final class PianoEventQueue: @unchecked Sendable {
             read.store(tail, ordering: .releasing)
             perform(.allOff)
             perform(.damper(damper.load(ordering: .acquiring)))
+            if sostenuto.load(ordering: .acquiring) { perform(.sostenuto(true, capture: false)) }
+            if softPedal.load(ordering: .acquiring) { perform(.softPedal(true)) }
             return
         }
         while head != tail {

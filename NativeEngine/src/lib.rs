@@ -24,11 +24,23 @@ mod address {
     pub const CABINET: usize = 15;
     pub const CABINET_BANDS: [usize; 3] = [16, 17, 18];
     pub const LID_REFLECTION: usize = 19;
+    pub const LID_OPENING: usize = 20;
+    pub const DUPLEX: usize = 21;
+    pub const PEDAL_NOISE: usize = 22;
+    pub const TOUCH_CURVE: usize = 23;
+    pub const PEDAL_START: usize = 24;
+    pub const PEDAL_FULL: usize = 25;
+    pub const WIDTH: usize = 26;
+    pub const MIN_VELOCITY: usize = 27;
+    pub const MAX_VELOCITY: usize = 28;
+    pub const ROOM_DECAY: usize = 29;
+    pub const AUDIENCE: usize = 30;
+    pub const EQ: [usize; 3] = [31, 32, 33];
 }
 
 const BASE_GAIN: f64 = 0.013_f32 as f64;
 const BASE_HARDNESS: f64 = 0.45_f32 as f64;
-const DEFAULT_TARGETS: [f64; 20] = [
+const DEFAULT_TARGETS: [f64; 34] = [
     0.30_f32 as f64,
     0.45_f32 as f64,
     0.5,
@@ -44,17 +56,23 @@ const DEFAULT_TARGETS: [f64; 20] = [
     0.5,
     0.5,
     1.0,
-    0.0,
+    0.12_f32 as f64,
     0.5,
     0.5,
     0.5,
     0.35_f32 as f64,
+    1.0,
+    0.26_f32 as f64,
+    0.25_f32 as f64,
+    0.5, 0.0, 1.0, 0.5,
+    0.0, 1.0, 0.25, 0.0, 0.5, 0.5, 0.5,
 ];
 
 pub struct PianoF1 {
     engine: Engine,
     low_pass: LowPass,
-    targets: [f64; 20],
+    targets: [f64; 34],
+    eq_targets: [f64; 3],
     control_step: f64,
 }
 
@@ -69,12 +87,17 @@ pub extern "C" fn piano_f1_create(sample_rate: f64) -> *mut PianoF1 {
     engine.release_noise = 0.8;
     engine.body = DEFAULT_TARGETS[address::BODY];
     engine.lid_amount = DEFAULT_TARGETS[address::LID_REFLECTION];
+    engine.lid_opening = DEFAULT_TARGETS[address::LID_OPENING];
+    engine.cabinet_amount = DEFAULT_TARGETS[address::CABINET];
+    engine.duplex_amount = DEFAULT_TARGETS[address::DUPLEX];
+    engine.pedal_noise = DEFAULT_TARGETS[address::PEDAL_NOISE];
     engine.prepare_voicings();
 
     Box::into_raw(Box::new(PianoF1 {
         engine,
         low_pass: LowPass::new(sample_rate),
         targets: DEFAULT_TARGETS,
+        eq_targets: [1.0; 3],
         control_step: -1.0 / (0.025 * sample_rate),
     }))
 }
@@ -119,6 +142,21 @@ pub unsafe extern "C" fn piano_f1_sustain(piano: *mut PianoF1, position: f32) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn piano_f1_soft_pedal(piano: *mut PianoF1, down: bool) {
+    (*piano).engine.set_soft_pedal_motion(down);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn piano_f1_sostenuto(piano: *mut PianoF1, down: bool, capture: bool) {
+    (*piano).engine.set_sostenuto(down, capture);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn piano_f1_set_key_level(piano: *mut PianoF1, note: u32, db: f32) {
+    (*piano).engine.set_key_level(note as usize, db as f64);
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn piano_f1_all_off(piano: *mut PianoF1) {
     let piano = &mut *piano;
     piano.engine.all_off();
@@ -152,6 +190,18 @@ pub unsafe extern "C" fn piano_f1_set_parameter(piano: *mut PianoF1, address: u3
         address::RELEASE_NOISE => piano.engine.release_noise = 1.6 * value,
         address::HALF_PEDAL => piano.engine.set_half_pedal_response(value),
         address::SOFT_PEDAL_DEPTH => piano.engine.soft_pedal_depth = value,
+        address::MIN_VELOCITY => piano.engine.velocity_range[0] = (1.0 + (62.0 * value).round()) / 127.0,
+        address::MAX_VELOCITY => piano.engine.velocity_range[1] = (65.0 + (62.0 * value).round()) / 127.0,
+        address::ROOM_DECAY => piano.engine.set_room_decay(0.25 + 3.0 * value),
+        index if address::EQ.contains(&index) => {
+            piano.eq_targets[index - address::EQ[0]] = 10.0_f64.powf((value - 0.5) * 12.0 / 20.0);
+        }
+        address::TOUCH_CURVE => piano.engine.touch_exponent = 2.0_f64.powf(1.0 - 2.0 * value),
+        address::PEDAL_START | address::PEDAL_FULL => piano.engine.set_pedal_range(
+            0.49 * piano.targets[address::PEDAL_START],
+            0.51 + 0.49 * piano.targets[address::PEDAL_FULL],
+        ),
+        address::PEDAL_NOISE => piano.engine.pedal_noise = value,
         _ => {}
     }
 }
@@ -176,6 +226,7 @@ pub unsafe extern "C" fn piano_f1_render(
         engine,
         low_pass,
         targets,
+        eq_targets,
         control_step,
     } = &mut *piano;
     let volume = BASE_GAIN * (2.0 * targets[address::VOLUME]).powi(2);
@@ -192,20 +243,32 @@ pub unsafe extern "C" fn piano_f1_render(
             || engine.cabinet_amount != targets[address::CABINET]
             || engine.cabinet_bands != cabinet_bands
             || engine.lid_amount != targets[address::LID_REFLECTION]
+            || engine.lid_opening != targets[address::LID_OPENING]
+            || engine.duplex_amount != targets[address::DUPLEX]
             || engine.brightness != brightness
             || engine.sympathetic != targets[address::RESONANCE]
+            || engine.audience_mix != targets[address::AUDIENCE]
+            || engine.eq_gain != *eq_targets
+            || engine.stereo_width != 2.0 * targets[address::WIDTH]
             || engine.gain != volume
         {
             let step = 1.0 - (*control_step * count as f64).exp();
             engine.room_amount = smooth(engine.room_amount, targets[address::REVERB], step);
             engine.body = smooth(engine.body, targets[address::BODY], step);
             engine.lid_amount = smooth(engine.lid_amount, targets[address::LID_REFLECTION], step);
+            engine.lid_opening = smooth(engine.lid_opening, targets[address::LID_OPENING], step);
+            engine.duplex_amount = smooth(engine.duplex_amount, targets[address::DUPLEX], step);
             engine.cabinet_amount = smooth(engine.cabinet_amount, targets[address::CABINET], step);
             for (current, target) in engine.cabinet_bands.iter_mut().zip(cabinet_bands) {
                 *current = smooth(*current, target, step);
             }
             engine.brightness = smooth(engine.brightness, brightness, step);
             engine.sympathetic = smooth(engine.sympathetic, targets[address::RESONANCE], step);
+            engine.audience_mix = smooth(engine.audience_mix, targets[address::AUDIENCE], step);
+            for (gain, target) in engine.eq_gain.iter_mut().zip(eq_targets.iter()) {
+                *gain = smooth(*gain, *target, step);
+            }
+            engine.stereo_width = smooth(engine.stereo_width, 2.0 * targets[address::WIDTH], step);
             engine.gain = smooth(engine.gain, volume, step);
         }
         engine.process(count);

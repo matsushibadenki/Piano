@@ -101,8 +101,9 @@ pub const BRILLIANCE_HI: usize = 84;
 /// up, where the notes are struck faster since they ring longer and
 /// radiate less directly (`direct_share`), which brightens them by itself.
 pub const BRILLIANCE_FELT: [(f64, f64); 9] =
-    [(21.0, 1.5), (36.0, 2.0), (48.0, 3.0), (54.0, 4.0), (60.0, 3.8), (66.0, 3.0), (72.0, 1.5), (78.0, 0.75), (BRILLIANCE_HI as f64, 1.0)];
-pub const BRILLIANCE_LOSS: [(f64, f64); 4] = [(21.0, 0.6), (48.0, 0.45), (72.0, 0.45), (BRILLIANCE_HI as f64, 1.0)];
+    [(21.0, 1.5), (36.0, 2.0), (48.0, 3.0), (54.0, 4.0), (60.0, 3.8), (66.0, 3.0), (72.0, 1.7), (78.0, 1.15), (BRILLIANCE_HI as f64, 1.25)];
+pub const BRILLIANCE_LOSS: [(f64, f64); 6] =
+    [(21.0, 0.6), (48.0, 0.45), (72.0, 0.45), (BRILLIANCE_HI as f64, 0.68), (96.0, 0.85), (108.0, 1.0)];
 
 /// Highest key of the bass register (C3). Up to here the instrument was
 /// judged right by ear as it is: the model of these keys and their entries
@@ -190,7 +191,7 @@ impl Unison {
     pub(crate) fn first_undamped_note(self) -> usize {
         match self {
             Self::Reference => UNDAMPED_LO,
-            Self::Acoustic => 91, // G6: the top 18 notes have no dampers.
+            Self::Acoustic => 90, // F♯6: the top 19 notes have no dampers.
         }
     }
 
@@ -200,6 +201,12 @@ impl Unison {
             key.damper_t60 = 0.0;
         }
         if matches!(self, Self::Acoustic) {
+            let seed = midi as u32 * 32;
+            key.hammer_k *= 0.97 + 0.06 * hash01(seed + 1);
+            key.strike_ratio *= 0.987 + 0.026 * hash01(seed + 2);
+            let loss = 0.98 + 0.04 * hash01(seed + 3);
+            key.rate_prompt *= loss;
+            key.rate_after *= loss;
             key.treble_weight = interp(midi as f64,
                 &[(77.0, 0.0), (84.0, 0.55), (91.0, 1.0), (102.0, 0.95), (108.0, 0.8)], false);
         }
@@ -268,7 +275,7 @@ pub fn key_params(midi: usize) -> KeyParams {
     // hammer. (Fitted to the onset spectra of the reference recording, keys
     // 86..98; the keys up to D6 already matched.)
     let hammer_mass =
-        interp(m, &[(21.0, 0.0105), (36.0, 0.0100), (60.0, 0.0090), (84.0, 0.00747), (90.0, 0.0043), (96.0, 0.0038), (108.0, 0.0028)], true);
+        interp(m, &[(21.0, 0.0105), (36.0, 0.0100), (60.0, 0.0090), (84.0, 0.0078), (90.0, 0.0052), (96.0, 0.0045), (108.0, 0.0034)], true);
     let hammer_k = interp(
         m,
         &[(21.0, 3.2e7), (36.0, 6.4e7), (48.0, 2.7e8), (60.0, 0.9e9), (72.0, 6.0e9), (84.0, 4.0e10), (90.0, 2.0e10), (98.0, 7.4e10), (108.0, 2.0e12)],
@@ -286,7 +293,7 @@ pub fn key_params(midi: usize) -> KeyParams {
     // more beautiful one. (`sustain.rs` evens out what each key makes of it.)
     let rate_prompt = interp(
         m,
-        &[(21.0, 4.0), (36.0, 7.0), (48.0, 12.0), (60.0, 12.7), (72.0, 16.7), (84.0, 26.7), (96.0, 43.0), (108.0, 67.0)],
+        &[(21.0, 4.0), (36.0, 7.0), (48.0, 12.0), (60.0, 12.7), (72.0, 15.2), (84.0, 22.8), (96.0, 35.0), (108.0, 54.0)],
         true,
     );
     let rate_after = 0.28 * rate_prompt;

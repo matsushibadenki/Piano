@@ -12,6 +12,9 @@ void piano_f1_note_on(PianoF1 * _Nonnull piano, uint32_t note, float velocity, b
 void piano_f1_note_off(PianoF1 * _Nonnull piano, uint32_t note);
 void piano_f1_note_off_with_velocity(PianoF1 * _Nonnull piano, uint32_t note, float velocity);
 void piano_f1_sustain(PianoF1 * _Nonnull piano, float position);
+void piano_f1_soft_pedal(PianoF1 * _Nonnull piano, bool down);
+void piano_f1_sostenuto(PianoF1 * _Nonnull piano, bool down, bool capture);
+void piano_f1_set_key_level(PianoF1 * _Nonnull piano, uint32_t note, float db);
 void piano_f1_all_off(PianoF1 * _Nonnull piano);
 void piano_f1_set_parameter(PianoF1 * _Nonnull piano, uint32_t address, float amount);
 void piano_f1_render(PianoF1 * _Nonnull piano, float * _Nonnull left,

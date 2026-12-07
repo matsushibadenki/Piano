@@ -1,4 +1,28 @@
+import Accelerate
 import AVFoundation
+import Synchronization
+import OSLog
+
+/// The render thread publishes held peaks; only the meter view polls them.
+private final class OutputMeter: Sendable {
+    private let left = Atomic<Float>(0)
+    private let right = Atomic<Float>(0)
+
+    var levels: (Float, Float) {
+        (left.load(ordering: .relaxed), right.load(ordering: .relaxed))
+    }
+
+    func measure(left samplesL: UnsafePointer<Float>, right samplesR: UnsafePointer<Float>,
+                 frames: UInt32, falloff: Float) {
+        guard frames > 0 else { return }
+        var l: Float = 0
+        var r: Float = 0
+        vDSP_maxmgv(samplesL, 1, &l, vDSP_Length(frames))
+        vDSP_maxmgv(samplesR, 1, &r, vDSP_Length(frames))
+        left.store(max(l, left.load(ordering: .relaxed) * falloff), ordering: .relaxed)
+        right.store(max(r, right.load(ordering: .relaxed) * falloff), ordering: .relaxed)
+    }
+}
 
 @MainActor
 final class PianoAudio: ObservableObject {
@@ -8,6 +32,8 @@ final class PianoAudio: ObservableObject {
     private var queue: PianoEventQueue?
     private var generation = 0
     private var starting = false
+
+    var outputLevels: (Float, Float) { ready ? worker.meter.levels : (0, 0) }
 
     func start(damper: Float) {
         guard !starting else { return }
@@ -36,6 +62,10 @@ final class PianoAudio: ObservableObject {
         queue?.push(event)
     }
 
+    func setKeyLevel(_ note: Int, db: Float) {
+        worker.parameters.setKeyLevel(note, db: db)
+    }
+
     func setParameter(_ parameter: PianoParameter, percent: Int) {
         worker.parameters.set(parameter, Float(percent))
     }
@@ -45,12 +75,26 @@ final class PianoAudio: ObservableObject {
 private final class AudioEngineWorker: @unchecked Sendable {
     private let lifecycle = DispatchQueue(label: "com.local.PhysicalPiano.audio", qos: .userInitiated)
     private var engine: AVAudioEngine?
+    private let logger = Logger(subsystem: "com.local.PhysicalPiano", category: "AudioEngine")
+
+    private enum StartError: LocalizedError {
+        case invalidOutputFormat
+
+        var errorDescription: String? { "No valid audio output format is available." }
+    }
     let parameters = PianoParameters()
+    let meter = OutputMeter()
 
     func start(events: PianoEventQueue, damper: Float, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         lifecycle.async {
-            let available = (try? self.startEngine(events: events, damper: damper)) == true
-            DispatchQueue.main.async { completion(available) }
+            do {
+                try self.startEngine(events: events, damper: damper)
+                DispatchQueue.main.async { completion(true) }
+            } catch {
+                let failure = error as NSError
+                self.logger.error("Audio engine start failed: \(failure.domain, privacy: .public) (\(failure.code, privacy: .public)): \(failure.localizedDescription, privacy: .public)")
+                DispatchQueue.main.async { completion(false) }
+            }
         }
     }
 
@@ -64,8 +108,8 @@ private final class AudioEngineWorker: @unchecked Sendable {
         }
     }
 
-    private func startEngine(events: PianoEventQueue, damper: Float) throws -> Bool {
-        if engine?.isRunning == true { return true }
+    private func startEngine(events: PianoEventQueue, damper: Float) throws {
+        if engine?.isRunning == true { return }
         engine = nil
         let newEngine = AVAudioEngine()
         #if os(iOS)
@@ -73,16 +117,23 @@ private final class AudioEngineWorker: @unchecked Sendable {
         try session.setCategory(.playback, mode: .default)
         try session.setPreferredIOBufferDuration(0.005)
         try session.setActive(true)
+        defer {
+            if engine == nil {
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
         let deviceRate = session.sampleRate
         #else
         let deviceRate = newEngine.outputNode.outputFormat(forBus: 0).sampleRate
         #endif
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: min(48_000, max(44_100, deviceRate)), channels: 2) else {
-            return false
+        guard deviceRate.isFinite, deviceRate > 0,
+              let format = AVAudioFormat(standardFormatWithSampleRate: min(48_000, max(44_100, deviceRate)), channels: 2) else {
+            throw StartError.invalidOutputFormat
         }
         let model = PianoModel(sampleRate: format.sampleRate)
         model.sustain(damper)
-        let source = AVAudioSourceNode(format: format) { [parameters] _, _, count, data in
+        let meterDecayPerFrame = -1.0 / (0.30 * format.sampleRate)
+        let source = AVAudioSourceNode(format: format) { [parameters, meter] _, _, count, data in
             let buffers = UnsafeMutableAudioBufferListPointer(data)
             guard buffers.count == 2,
                   let left = buffers[0].mData?.assumingMemoryBound(to: Float.self),
@@ -90,24 +141,27 @@ private final class AudioEngineWorker: @unchecked Sendable {
                 return kAudio_ParamError
             }
             parameters.apply(to: model)
-            events.drain { $0.apply(to: model) }
+            events.drain { $0.apply(to: model, parameters: parameters) }
             model.render(left, right, frames: count)
+            meter.measure(left: left, right: right, frames: count, falloff: Float(exp(Double(count) * meterDecayPerFrame)))
             return noErr
         }
         newEngine.attach(source)
         newEngine.connect(source, to: newEngine.mainMixerNode, format: format)
         try newEngine.start()
         engine = newEngine
-        return true
+        logger.notice("Audio engine started at \(format.sampleRate, privacy: .public) Hz.")
     }
 }
 
 private extension PianoEvent {
-    func apply(to model: PianoModel) {
+    func apply(to model: PianoModel, parameters: PianoParameters) {
         switch self {
-        case let .noteOn(note, velocity, soft): model.noteOn(note, velocity: velocity, soft: soft)
+        case let .noteOn(note, velocity, soft): model.noteOn(note, velocity: velocity, soft: soft, levelDB: parameters.keyLevel(note))
         case let .noteOff(note, velocity): model.noteOff(note, velocity: velocity)
         case let .damper(position): model.sustain(position)
+        case let .softPedal(down): model.softPedal(down)
+        case let .sostenuto(down, capture): model.sostenuto(down, capture: capture)
         case .allOff: model.releaseAll()
         }
     }

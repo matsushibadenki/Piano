@@ -11,7 +11,8 @@ final class PianoModel {
         piano_f1_destroy(handle)
     }
 
-    func noteOn(_ note: Int, velocity: Float, soft: Bool = false) {
+    func noteOn(_ note: Int, velocity: Float, soft: Bool = false, levelDB: Float) {
+        piano_f1_set_key_level(handle, UInt32(note), levelDB)
         piano_f1_note_on(handle, UInt32(note), velocity, soft)
     }
 
@@ -21,6 +22,14 @@ final class PianoModel {
 
     func sustain(_ value: Float) {
         piano_f1_sustain(handle, value)
+    }
+
+    func softPedal(_ down: Bool) {
+        piano_f1_soft_pedal(handle, down)
+    }
+
+    func sostenuto(_ down: Bool, capture: Bool) {
+        piano_f1_sostenuto(handle, down, capture)
     }
 
     func releaseAll() {

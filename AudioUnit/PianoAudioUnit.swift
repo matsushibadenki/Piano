@@ -30,25 +30,43 @@ final class PianoAudioUnit: AUAudioUnit {
         let bundle = Bundle(for: PianoAUFactory.self)
         let controls = PianoParameter.allCases.map { control in
             let isSlope = control == .filterSlope
+            let unit: AudioUnitParameterUnit
+            switch control {
+            case .filterSlope: unit = .indexed
+            case .roomDecay: unit = .seconds
+            case .eqBass, .eqMid, .eqHigh: unit = .decibels
+            case .minimumVelocity, .maximumVelocity: unit = .generic
+            default: unit = .percent
+            }
             let parameter = AUParameterTree.createParameter(
                 withIdentifier: control.identifier,
                 name: NSLocalizedString(control.title, bundle: bundle, comment: ""),
-                address: AUParameterAddress(control.rawValue), min: 0, max: isSlope ? 1 : 100, unit: isSlope ? .indexed : .percent,
+                address: AUParameterAddress(control.rawValue), min: control.displayRange.lowerBound,
+                max: control.displayRange.upperBound, unit: unit,
                 unitName: nil, flags: [.flag_IsReadable, .flag_IsWritable],
                 valueStrings: isSlope ? ["12 dB/oct", "24 dB/oct"] : nil, dependentParameters: nil
             )
-            parameter.value = Float(control.defaultPercent) / (isSlope ? 100 : 1)
+            parameter.value = control.displayed(Float(control.defaultPercent))
             return parameter
         }
-        let tree = AUParameterTree.createTree(withChildren: controls)
+        let keys = PianoParameters.notes.map { note in
+            AUParameterTree.createParameter(withIdentifier: "keyLevel\(note)", name: noteName(note),
+                address: AUParameterAddress(PianoParameters.keyAddressBase + note), min: -6, max: 6,
+                unit: .decibels, unitName: nil, flags: [.flag_IsReadable, .flag_IsWritable],
+                valueStrings: nil, dependentParameters: nil)
+        }
+        let group = AUParameterTree.createGroup(withIdentifier: "keyLevels",
+            name: NSLocalizedString("Key levels", bundle: bundle, comment: ""), children: keys)
+        let tree = AUParameterTree.createTree(withChildren: controls + [group as AUParameterNode])
         tree.implementorValueObserver = { [parameters] parameter, value in
-            if let control = UInt32(exactly: parameter.address).flatMap(PianoParameter.init(rawValue:)) {
-                parameters.set(control, value * (control == .filterSlope ? 100 : 1))
-            }
+            parameters.setHostValue(at: parameter.address, value: value)
         }
         tree.implementorValueProvider = { [parameters] parameter in
-            guard let control = UInt32(exactly: parameter.address).flatMap(PianoParameter.init(rawValue:)) else { return 0 }
-            return parameters.get(control) / (control == .filterSlope ? 100 : 1)
+            if let control = UInt32(exactly: parameter.address).flatMap(PianoParameter.init(rawValue:)) {
+                return control.displayed(parameters.get(control))
+            }
+            guard let note = PianoParameters.note(at: parameter.address) else { return 0 }
+            return parameters.keyLevel(note)
         }
         parameterTree = tree
     }
@@ -95,6 +113,23 @@ final class PianoAudioUnit: AUAudioUnit {
         (44_100...96_000).contains(format.sampleRate) &&
             (1...2).contains(format.channelCount) &&
             format.commonFormat == .pcmFormatFloat32 && !format.isInterleaved
+    }
+}
+
+private extension PianoParameters {
+    static func note(at address: AUParameterAddress) -> Int? {
+        guard let index = Int(exactly: address) else { return nil }
+        let note = index - keyAddressBase
+        return notes.contains(note) ? note : nil
+    }
+
+    func setHostValue(at address: AUParameterAddress, value: Float, model: PianoModel? = nil) {
+        if let control = UInt32(exactly: address).flatMap(PianoParameter.init(rawValue:)),
+           let percent = set(control, control.normalized(value)) {
+            model?.setParameter(control, percent: percent)
+        } else if let note = Self.note(at: address) {
+            setKeyLevel(note, db: value)
+        }
     }
 }
 
@@ -156,15 +191,11 @@ private final class InstrumentRender {
             case .MIDI:
                 let midi = current.pointee.MIDI
                 if midi.length == 3, let message = PianoMIDI(status: midi.data.0, first: midi.data.1, second: midi.data.2) {
-                    handle(message)
+                    handle(message, parameters: parameters)
                 }
             case .parameter, .parameterRamp:
                 let parameter = current.pointee.parameter
-                if let address = UInt32(exactly: parameter.parameterAddress),
-                   let control = PianoParameter(rawValue: address),
-                   let percent = parameters.set(control, parameter.value * (control == .filterSlope ? 100 : 1)) {
-                    model.setParameter(control, percent: percent)
-                }
+                parameters.setHostValue(at: parameter.parameterAddress, value: parameter.value, model: model)
             default:
                 break
             }
@@ -177,18 +208,21 @@ private final class InstrumentRender {
         return noErr
     }
 
-    private func handle(_ event: PianoMIDI) {
+    private func handle(_ event: PianoMIDI, parameters: PianoParameters) {
         switch event {
         case let .press(channel, note, velocity):
             keys[note] |= UInt16(1) << channel
-            model.noteOn(note, velocity: Float(velocity) / 127, soft: soft)
+            model.noteOn(note, velocity: Float(velocity) / 127, soft: soft, levelDB: parameters.keyLevel(note))
         case let .release(channel, note, velocity):
             keys[note] &= ~(UInt16(1) << channel)
             if keys[note] == 0 { model.noteOff(note, velocity: velocity.map { Float($0) / 127 } ?? 0.5) }
         case let .damper(value):
             model.sustain(Float(value) / 127)
+        case let .sostenuto(down, capture):
+            model.sostenuto(down, capture: capture)
         case let .soft(down):
             soft = down
+            model.softPedal(down)
         case .panic:
             clear()
         }

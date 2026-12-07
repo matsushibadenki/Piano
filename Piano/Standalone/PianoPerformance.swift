@@ -12,6 +12,9 @@ struct PianoPerformance {
     var velocity = 60.0
     var pedal = 0.0
     var softPedal = false
+    private(set) var localSostenuto = false
+    private var midiSostenutos: Set<MIDIEndpointRef> = []
+    var sostenuto: Bool { localSostenuto || !midiSostenutos.isEmpty }
 
     private var touches: Set<Int> = []
     private var accessibilityNotes: [Int: UUID] = [:]
@@ -28,6 +31,18 @@ struct PianoPerformance {
     }
 
     private var soft: Bool { softPedal || !midiSoftPedals.isEmpty }
+
+    mutating func setSostenuto(_ down: Bool, send: (PianoEvent) -> Void) {
+        let previous = sostenuto
+        localSostenuto = down
+        if previous != sostenuto { send(.sostenuto(sostenuto)) }
+    }
+
+    mutating func setSoftPedal(_ down: Bool, send: (PianoEvent) -> Void) {
+        let previous = soft
+        softPedal = down
+        if previous != soft { send(.softPedal(soft)) }
+    }
 
     private func releaseIfUnheld(_ note: Int, velocity: Float = 0.5, send: (PianoEvent) -> Void) {
         if !touches.contains(note), accessibilityNotes[note] == nil, !midiKeys.contains(where: { $0.note == note }) {
@@ -74,8 +89,14 @@ struct PianoPerformance {
         case let .damper(value):
             midiDampers[source] = value
             send(.damper(damper))
+        case let .sostenuto(down, capture):
+            let previous = sostenuto
+            if down { midiSostenutos.insert(source) } else { midiSostenutos.remove(source) }
+            if previous != sostenuto { send(.sostenuto(sostenuto, capture: capture)) }
         case let .soft(down):
+            let previous = soft
             if down { midiSoftPedals.insert(source) } else { midiSoftPedals.remove(source) }
+            if previous != soft { send(.softPedal(soft)) }
         case .panic:
             disconnect(source, send: send)
         }
@@ -85,9 +106,14 @@ struct PianoPerformance {
         let released = midiKeys.filter { $0.source == source }
         midiKeys.subtract(released)
         for note in Set(released.map(\.note)) { releaseIfUnheld(note, send: send) }
+        let previousSostenuto = sostenuto
+        midiSostenutos.remove(source)
+        if previousSostenuto != sostenuto { send(.sostenuto(sostenuto)) }
         midiDampers[source] = nil
+        let previous = soft
         midiSoftPedals.remove(source)
         send(.damper(damper))
+        if previous != soft { send(.softPedal(soft)) }
     }
 
     mutating func clearKeys() {
@@ -100,6 +126,8 @@ struct PianoPerformance {
         clearKeys()
         midiDampers.removeAll()
         midiSoftPedals.removeAll()
+        midiSostenutos.removeAll()
+        localSostenuto = false
         pedal = 0
     }
 }

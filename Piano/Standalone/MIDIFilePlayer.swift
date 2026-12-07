@@ -57,6 +57,7 @@ final class MIDIFilePlayer: ObservableObject {
         let pedals = file.pedals(before: offset)
         receive(.damper(pedals.damper))
         receive(.soft(pedals.soft))
+        receive(.sostenuto(pedals.sostenuto, capture: false))
 
         task = Task { [weak self, clock] in
             var held: [Int: Int] = [:]

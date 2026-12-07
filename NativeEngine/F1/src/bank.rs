@@ -121,6 +121,8 @@ pub struct Bank {
     damper_low: V,
     damper_low_coefficient: K,
     eta: V,
+    tension: K,
+    tension_target: K,
     frac_s: V,
     w: V,
     /// `-w` per lane.
@@ -259,6 +261,8 @@ impl Bank {
             damper_low: zero,
             damper_low_coefficient: F4::zero(),
             eta: zero,
+            tension: F4::zero(),
+            tension_target: F4::zero(),
             frac_s: zero,
             w: zero,
             wn: [0.0; L],
@@ -343,6 +347,7 @@ impl Bank {
     #[inline]
     pub fn sync(&mut self, k: usize, v: &Voice) {
         self.dg_tgt.set(k, v.damp_target as f32);
+        self.tension_target.set(k, v.tension_delay_reduction());
         self.damper_close_coef.set(k, if v.damp_target as f32 >= self.dg.get(k) {
             self.dg_coef.get(k)
         } else {
@@ -394,6 +399,7 @@ impl Bank {
         self.lp_s.set(k, 0.0);
         self.e_acc.set(k, 0.0);
         self.dg.set(k, self.dg_tgt.get(k));
+        self.tension.set(k, 0.0);
         self.decay.set(k, self.decay_target.get(k));
         for x in self.xk.iter_mut() {
             x[k] = 0.0;
@@ -513,6 +519,7 @@ impl Bank {
             // loss, tuning, reflection at the bridge end, damper
             self.dg += (self.dg_tgt - self.dg) * self.damper_close_coef;
             self.decay += (self.decay_target - self.decay) * self.dg_coef;
+            self.tension += (self.tension_target - self.tension) * self.dg_coef;
             // Felt contact takes more energy from the upper partials.
             // Blend with a low-pass wave inside the loop, using the same
             // smoothed contact as the broadband damping. Lift clears the
@@ -522,8 +529,13 @@ impl Bank {
             for s in 0..NS {
                 let ls = self.loss_g[s] * self.decay * x[s] + self.loss_p[s] * self.loss_s[s];
                 self.loss_s[s] = ls;
-                let y = self.eta[s] * ls + self.frac_s[s];
-                self.frac_s[s] = ls - self.eta[s] * y;
+                let eta = self.eta[s];
+                // First-order conversion from delay reduction to all-pass
+                // coefficient: d(eta)/d(-delay) = (1 + eta)^2 / 2.
+                let one_plus_eta = F4::splat(1.0) + eta;
+                let tuned = eta + self.tension * one_plus_eta * one_plus_eta * F4::splat(0.5);
+                let y = tuned * ls + self.frac_s[s];
+                self.frac_s[s] = ls - tuned * y;
                 let low = &mut self.damper_low[s];
                 *low += (y - *low) * self.damper_low_coefficient;
                 b[s] = -((y + felt_mix * (*low - y)) * self.dg);

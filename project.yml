@@ -1,5 +1,6 @@
 name: Piano
 options:
+  xcodeVersion: "27.2"
   developmentLanguage: en
   deploymentTarget:
     iOS: "18.0"

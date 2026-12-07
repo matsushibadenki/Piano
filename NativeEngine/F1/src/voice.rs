@@ -78,6 +78,7 @@ pub struct Voice {
     /// Which of the two the bank holds at the moment.
     pub is_light: bool,
     hammer_strings: usize,
+    pub(crate) excitation_gain: f64,
     pol_leak: f64,
     pub z: f64,
     inv2z: f64,
@@ -100,6 +101,11 @@ pub struct Voice {
     /// more samples): the latest value and the largest since the last strike.
     e_last: f64,
     e_peak: f64,
+    pitch_drive: f64,
+    pitch_remaining: usize,
+    contact_texture: f64,
+    texture_state: f64,
+    texture_seed: u32,
     pub hammer: Hammer,
     /// Hammer contact state per string.
     k_scale: [f64; MAX_STRINGS],
@@ -284,6 +290,7 @@ impl Voice {
         };
         Voice {
             hammer_strings: key.n_struck,
+            excitation_gain: 1.0,
             pol_leak: key.pol_leak,
             z: key.z,
             inv2z: 1.0 / (2.0 * key.z),
@@ -298,6 +305,11 @@ impl Voice {
             struck: false,
             e_last: 0.0,
             e_peak: 0.0,
+            pitch_drive: 0.0,
+            pitch_remaining: 0,
+            contact_texture: 0.0,
+            texture_state: 0.0,
+            texture_seed: (key.midi as u32) * 17 + 1,
             hammer: Hammer {
                 active: false,
                 y: 0.0,
@@ -326,15 +338,15 @@ impl Voice {
             active: false,
             keep_alive: false,
             dt: 1.0 / fs,
-            hyst: 0.08,
+            hyst: 0.072 + 0.024 * key.bridge_pos,
             e_sum: 0.0,
             e_cnt: 0,
             quiet: 0,
             quiet_limit,
             direct_g: 0.0,
             direct_hp_c: 1.0 - (-2.0 * PI * 0.5 * key.f1 / fs).exp(),
-            direct_lp_c: 1.0 - (-2.0 * PI * (2.5 * key.f1).clamp(400.0, 5000.0)
-                * (1.0 - 0.22 * key.treble_weight) / fs).exp(),
+            direct_lp_c: 1.0 - (-2.0 * PI * (2.5 * key.f1).clamp(400.0, 6200.0)
+                * (1.0 - 0.20 * key.treble_weight) / fs).exp(),
             attack_radiation: 0.0,
             attack_remaining: 0,
             attack_duration: (0.096 * fs).round() as usize,
@@ -421,8 +433,11 @@ impl Voice {
         // Reduce its high partials more on gentle attacks, then return
         // to the steady radiation as the soundboard response develops.
         let force = (v_key / 5.6).clamp(0.0, 1.0);
-        self.attack_radiation = self.key.treble_weight * (0.44 - 0.25 * force);
+        self.attack_radiation = self.key.treble_weight * (0.46 - 0.28 * force);
         self.attack_remaining = self.attack_duration;
+        self.pitch_drive = ((force - 0.35) / 0.65).clamp(0.0, 1.0).powi(2);
+        self.pitch_remaining = (0.11 / self.dt) as usize;
+        self.texture_state = 0.0;
         // The lateral shift takes the hammer off the outer string of a
         // trichord and brings less compacted felt into contact.
         self.hammer_strings = if soft_depth > 0.0 { self.key.n_struck.min(2) } else { self.key.n_struck };
@@ -457,6 +472,34 @@ impl Voice {
         self.long.on = self.key.midi <= 84 && self.long.coef > 0.0 && !self.long.cr.is_empty();
         self.long.peak = 0.0;
         self.long.count = 0;
+    }
+
+    pub(crate) fn set_contact_texture(&mut self, level: f64) {
+        self.contact_texture = 0.003 * level;
+    }
+
+    pub(crate) fn string_motion(&self) -> f64 {
+        self.e_last.sqrt()
+    }
+
+    pub(crate) fn tension_delay_reduction(&self) -> f32 {
+        if self.pitch_remaining == 0 || self.pitch_drive <= 0.0 {
+            return 0.0;
+        }
+        let age = (self.pitch_remaining as f64 * self.dt / 0.11).clamp(0.0, 1.0);
+        let cents = 8.5 * self.pitch_drive * age * age;
+        let requested = (cents * (std::f64::consts::LN_2 / 1200.0) / (self.dt * self.key.f1)).min(0.25);
+        let mut safe_limit = requested;
+        for string in &self.strings {
+            let eta = string.eta;
+            let slope = 0.5 * (1.0 + eta) * (1.0 + eta);
+            if slope > 1e-6 && eta < 0.98 {
+                safe_limit = safe_limit.min((0.98 - eta) / slope);
+            } else {
+                safe_limit = 0.0;
+            }
+        }
+        safe_limit.max(0.0) as f32
     }
 
     pub(crate) fn direct_low_pass(&self) -> f64 {
@@ -495,6 +538,8 @@ impl Voice {
     /// Back to rest (the strings themselves: `Bank::clear_key`).
     pub fn reset(&mut self) {
         self.attack_remaining = 0;
+        self.pitch_remaining = 0;
+        self.texture_state = 0.0;
         self.hammer.active = false;
         self.struck = false;
         self.lever = self.symp_lever;
@@ -532,6 +577,13 @@ impl Voice {
         let c_f = dt * self.inv2z;
         let h = &mut self.hammer;
         h.y += h.v * dt;
+        self.texture_seed ^= self.texture_seed << 13;
+        self.texture_seed ^= self.texture_seed >> 17;
+        self.texture_seed ^= self.texture_seed << 5;
+        let noise = f64::from(self.texture_seed) / f64::from(u32::MAX) * 2.0 - 1.0;
+        let edge = noise - self.texture_state;
+        self.texture_state = noise;
+        let texture = self.contact_texture * (0.6 + 0.4 * self.key.bridge_pos) * edge;
         let mut f_tot = 0.0;
         let mut f_first = 0.0;
         let mut still_touching = false;
@@ -539,10 +591,15 @@ impl Voice {
             let l = i * KPB + k;
             let fi;
             if i < self.hammer_strings {
-                let v_free = a[l] as f64 + b[l] as f64;
+                // Solve contact in untrimmed units so regulating a key preserves its touch curve.
+                let v_free = (a[l] as f64 + b[l] as f64) / self.excitation_gain;
                 let felt = h.y - self.key.contact_gaps[i];
                 let xi0 = felt - (self.ys[i] + dt * v_free);
-                let hf = (1.0 + self.hyst * (xi0.max(0.0) - self.xi_prev[i]) / dt).clamp(0.5, 1.5);
+                let compression_speed = (xi0.max(0.0) - self.xi_prev[i]) / dt;
+                // Loading the felt is stiffer than unloading it. A bounded
+                // velocity term keeps the contact force nonnegative.
+                let viscosity = if compression_speed >= 0.0 { self.hyst } else { self.hyst * 1.25 };
+                let hf = (1.0 + viscosity * compression_speed).clamp(0.5, 1.5);
                 let force = solve_force(h.k * self.k_scale[i] * hf, h.p, xi0, c_f, self.f_prev[i], &h.pow_tab);
                 self.f_prev[i] = force;
                 fi = force * self.inv2z;
@@ -560,7 +617,7 @@ impl Voice {
             } else {
                 fi = 0.0;
             }
-            f[l] = fi as f32;
+            f[l] = (fi * self.excitation_gain * (1.0 + texture)) as f32;
         }
         h.v -= dt * f_tot / h.mass;
         h.t += 1;
@@ -580,6 +637,7 @@ impl Voice {
     pub fn account(&mut self, energy: f64, n: usize, bridge: f64) {
         self.bridge = bridge;
         self.attack_remaining = self.attack_remaining.saturating_sub(n);
+        self.pitch_remaining = self.pitch_remaining.saturating_sub(n);
         self.e_sum += energy;
         self.e_cnt += n;
         if self.e_cnt >= 64 {

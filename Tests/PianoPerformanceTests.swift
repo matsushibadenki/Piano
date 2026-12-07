@@ -33,9 +33,9 @@ final class PianoPerformanceTests: XCTestCase {
         piano.disconnect(20) { events.append($0) }
         piano.updateTouches([72, 76]) { events.append($0) }
         XCTAssertEqual(events, [
-            .damper(101.0 / 127), .damper(101.0 / 127),
+            .damper(101.0 / 127), .damper(101.0 / 127), .softPedal(true),
             .noteOn(72, velocity: 0.6, soft: true),
-            .damper(80.0 / 127), .damper(0.32),
+            .damper(80.0 / 127), .softPedal(false), .damper(0.32),
             .noteOn(76, velocity: 0.6, soft: false)
         ])
     }
@@ -51,6 +51,21 @@ final class PianoPerformanceTests: XCTestCase {
         XCTAssertTrue(events.isEmpty)
         piano.endAccessibleNote(84, token: current) { events.append($0) }
         XCTAssertEqual(events, [.noteOff(84)])
+    }
+
+    func testSostenutoCombinesLocalAndMIDIInputsUntilLastRelease() throws {
+        var piano = PianoPerformance()
+        var events: [PianoEvent] = []
+        let down = try XCTUnwrap(PianoMIDI(status: 0xB0, first: 66, second: 64))
+        let up = try XCTUnwrap(PianoMIDI(status: 0xB0, first: 66, second: 63))
+        piano.receive(down, from: 1) { events.append($0) }
+        piano.setSostenuto(true) { events.append($0) }
+        piano.receive(up, from: 1) { events.append($0) }
+        piano.setSostenuto(false) { events.append($0) }
+        piano.receive(.sostenuto(true, capture: false), from: 0) { events.append($0) }
+        piano.disconnect(0) { events.append($0) }
+        XCTAssertEqual(events, [.sostenuto(true), .sostenuto(false),
+                                .sostenuto(true, capture: false), .sostenuto(false), .damper(0)])
     }
 
     func testQueueBeforeFirstRenderAndAcrossWraparound() {

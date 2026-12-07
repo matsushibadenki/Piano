@@ -73,6 +73,15 @@ final class MIDIFileTests: XCTestCase {
         release()
     }
 
+    func testSostenutoStateAtSeekAndPanicBoundary() throws {
+        let track: [UInt8] = [0, 0x90, 60, 80, 0x83, 0x60, 0xB0, 66, 127,
+                              0, 0x80, 60, 32, 0x83, 0x60, 0xB0, 123, 0, 0, 0xFF, 0x2F, 0]
+        let midi = try MIDIFile(name: "Sostenuto", data: file(format: 0, tracks: [track]))
+        XCTAssertFalse(midi.pedals(before: 0.5).sostenuto)
+        XCTAssertTrue(midi.pedals(before: 1.0).sostenuto)
+        XCTAssertFalse(midi.pedals(before: 1.1).sostenuto)
+    }
+
     private func pedalSong() throws -> MIDIFile {
         let track: [UInt8] = [
             0, 0x90, 60, 100,

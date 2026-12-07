@@ -4,7 +4,7 @@ Piano is an 88-key physical-modeling instrument for macOS, iOS, and iPadOS. It r
 
 ## Screenshots
 
-<img src="docs/screenshots/piano-macos.png" alt="Piano on macOS with grouped sound controls, MIDI transport, and the complete 88-key keyboard" width="780">
+<img src="docs/screenshots/piano-macos.png" alt="Piano on macOS with touch and pedal calibration, per-key levels, stereo output meters, and the full 88-key keyboard" width="780">
 
 | English | 日本語 | 简体中文 |
 | :---: | :---: | :---: |
@@ -60,23 +60,31 @@ Piano uses [Anime.js 5.0.0](https://github.com/juliangarnier/anime/releases/tag/
 | Filter cutoff | Stereo Butterworth low-pass on the output, including room reverb |
 | Filter slope | 12 or 24 dB/oct (default: 24) |
 | Lid reflection | Near-field stereo reflections from the lid, independent of room reverb |
+| Touch curve, Softest strike, Hardest strike | Response between the softest and hardest MIDI velocities. Positive curve values make light playing stronger |
+| Lift starts, Fully lifted | Raw pedal travel at first damper lift and at complete release from the strings |
+| Hall decay | Low-frequency reverberation time, 0.25–3.25 s |
+| Audience mix | Blend between the player position and an opposite-facing mix with more distant soundboard radiation |
+| Stereo width | 0% mono, 100% original stereo, up to 200% wide |
+| Low EQ, Mid EQ, High EQ | Three complementary output bands around 200 Hz and 2.5 kHz, each adjustable by ±6 dB |
 | Volume | Output level |
+
+Use **Key levels** to balance individual notes from A0 to C8. Click or drag across the strip to select a key, or use the stepper for single-semitone selection. Adjust its slider from −6 to +6 dB in quarter-decibel steps. The next strike uses the new level. The L/R meters show the digital output after the filter, from −60 to 0 dBFS.
 
 Use the **Filter slope** switch in the sound controls to choose 12 or 24 dB/oct. Filter cutoff sweeps logarithmically from 80 Hz to 18 kHz over 0–95%. The final 5% fades to dry, with exact bypass at 100% (the default).
 
 The **Key action noise**, **Key release noise**, **Half-pedal response**, and **Soft pedal depth** knobs are on the main instrument panel. Key release combines a short key return and a separate damper landing. Undamped treble strings and strings held by the pedal omit the landing component. A higher half-pedal response lifts the dampers earlier in the pedal travel. Soft-pedal depth changes felt softening, with the una corda string shift active above zero. The four controls are also available for AUv3 automation.
 
-**Cabinet resonance** sets the overall level of twelve damped stereo modes. **Cabinet bass** controls the longer rim and air modes (63–207 Hz), **Cabinet mid** controls the case-panel modes (291–832 Hz), and **Cabinet treble** controls the shorter local modes (1.24–3.46 kHz). Each band is neutral at 50%. Set Cabinet resonance to 0% (the default) to bypass the cabinet. All four controls are on the main instrument panel and in AUv3.
+**Cabinet resonance** sets the overall level of twelve damped stereo modes. **Cabinet bass** controls the longer rim and air modes (63–207 Hz), **Cabinet mid** controls the case-panel modes (291–832 Hz), and **Cabinet treble** controls the shorter local modes (1.24–3.46 kHz). Each band is neutral at 50%. Cabinet resonance defaults to 12% for new settings. Set it to 0% to bypass the cabinet. All four controls are on the main instrument panel and in AUv3.
 
-Unison and inharmonicity have three settings (0%, 50%, and 100%). New strikes use the selected string design. Other settings have a continuous range in AUv3 and 1% steps in the app.
+Unison and inharmonicity have three settings (0%, 50%, and 100%). New strikes use the selected string design. Lid opening has closed, half-open, and open positions. Other settings have a continuous range in AUv3 and 1% steps in the app.
 
 ## MIDI and AUv3
 
-The standalone app automatically connects to available CoreMIDI sources. It responds to strike velocity, release velocity, continuous damper position (CC64), and the soft pedal (CC67). Faster key releases settle the felt sooner and produce a stronger key-return sound. Touch input and MIDI events with no release velocity use a neutral value.
+The standalone app automatically connects to available CoreMIDI sources. It responds to strike velocity, release velocity, continuous damper position (CC64), sostenuto (CC66), and the soft pedal (CC67). Use the piano-keys pedal button or send CC66 while holding a chord. Only its damped strings stay lifted when the keys are released. Later strikes follow the damper pedal as usual. Faster key releases settle the felt sooner and produce a stronger key-return sound. Touch input and MIDI events with no release velocity use a neutral value.
 
 Use the play-circle button to test the current piano sound with Debussy’s *Clair de lune* from *Suite bergamasque*. Click it again to stop. The app plays the bundled public-domain MIDI through its piano engine. [Mutopia Project edition by Keith OHara](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1778)
 
-Use the music-note menu next to the damper pedal to open, play, or stop a Standard MIDI File (format 0 or 1). Playback follows tempo changes and uses the current piano settings. The transport shows elapsed time and song length. Drag the slider to seek, then release it to apply the new position. Playback restores the file’s damper and soft pedal state at the destination. Notes outside A0–C8 and the General MIDI percussion channel are skipped.
+Use the music-note menu next to the damper pedal to open, play, or stop a Standard MIDI File (format 0 or 1). Playback follows tempo changes and uses the current piano settings. The transport shows elapsed time and song length. Drag the slider to seek, then release it to apply the new position. Playback restores the three pedal positions at the destination. Notes struck before the seek are skipped, and restoring CC66 does not capture live notes held during a seek. Notes outside A0–C8 and the General MIDI percussion channel are skipped.
 
 The app embeds the **Piano: Physical Modeling F1** AUv3 instrument. On Mac, launch `Piano.app` once, then select the instrument on a software instrument track in an AUv3-compatible DAW. On iPhone and iPad, select it in an AUv3-compatible host. The plug-in supports mono or stereo output at 44.1–96 kHz and exposes the same sound controls to the host.
 
@@ -100,9 +108,11 @@ The standalone app renders stereo through AVAudioEngine at 44.1–48 kHz, depend
 
 Each string has its own waveguide. Small tuning differences produce beating, and the bridge couples the strings to the soundboard and to one another. Piano adjusts unison spread and bridge coupling to bring out these variations. The soundboard body control reinforces the board's low-mid radiation independently of room reverb.
 
-Small, fixed differences in string height stagger the felt contact within each unison. The damper loss filter follows the note’s fundamental, so felt contact attenuates upper partials without applying the same cutoff to every key. The lid adds two short, filtered reflection paths at about 2.1 and 3.1 ms. Those distances are model estimates.
+Small, fixed differences in string height stagger the felt contact within each unison. The damper loss filter follows the note’s fundamental, so felt contact attenuates upper partials without applying the same cutoff to every key. The lid adds three short, frequency-shaped reflections per channel for each lid position. These synthetic responses use estimated path lengths and remain separate from the room reverb.
 
-The high register is voiced for a stronger tonal core, with longer string aftersound and quieter action noise. In the first 96 ms, softer strikes reduce the upper partials of the direct string radiation more strongly, allowing the existing soundboard response to contribute more to the attack. Upper partials also decay faster in the treble string loops. Felt contact damps the upper partials of a string more strongly as its damper closes. The top 18 notes (G6–C8) have no dampers and decay naturally after release. These strings can also resonate sympathetically while playing other notes.
+The high register is voiced for a stronger tonal core, with longer string aftersound and quieter action noise. In the first 96 ms, softer strikes reduce the upper partials of the direct string radiation more strongly, allowing the existing soundboard response to contribute more to the attack. Upper partials decay faster in the treble string loops, while the fundamental has a stronger share of the direct radiation and a longer tail. The highest keys also use shorter, darker mechanical transients. Felt contact damps the upper partials of a string more strongly as its damper closes. The top 19 notes (F♯6–C8) have no dampers and decay naturally after release. These strings can also resonate sympathetically while playing other notes.
+
+The acoustic profile varies hammer stiffness, strike position, and loss slightly from key to key. Felt loading and unloading use different viscosity, and strong strikes temporarily shorten the fractional tuning delay in proportion to string energy. A duplex resonator bank models the short non-speaking string segments. Key and damper noises combine mechanical impulses with band-limited texture. Damper friction responds to the string’s motion on release and when the pedal enters the half-contact region. **Pedal noise** controls the damper and soft-pedal mechanism sounds.
 
 ## Roadmap
 

@@ -6,6 +6,7 @@ enum PianoMIDI: Sendable {
     case release(channel: Int, note: Int, velocity: Int? = nil)
     case damper(Int)
     case soft(Bool)
+    case sostenuto(Bool, capture: Bool = true)
     case panic
 
     init?(ump: MIDIUniversalMessage) {
@@ -36,6 +37,7 @@ enum PianoMIDI: Sendable {
         case 0xB0:
             switch first {
             case 64: self = .damper(Int(second))
+            case 66: self = .sostenuto(second >= 64)
             case 67: self = .soft(second >= 64)
             case 120, 123: self = .panic
             default: return nil

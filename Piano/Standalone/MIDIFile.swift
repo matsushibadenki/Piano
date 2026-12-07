@@ -14,6 +14,7 @@ struct MIDIFile: Sendable {
     struct Pedals: Sendable, Equatable {
         var damper = 0
         var soft = false
+        var sostenuto = false
     }
 
     private struct PedalChange: Sendable {
@@ -78,6 +79,7 @@ struct MIDIFile: Sendable {
         pedalChanges = ordered.compactMap { event in
             switch event.message {
             case let .damper(value): pedals.damper = value
+            case let .sostenuto(down, _): pedals.sostenuto = down
             case let .soft(value): pedals.soft = value
             case .panic: pedals = Pedals()
             default: return nil

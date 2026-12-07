@@ -21,7 +21,7 @@
 //! for the whole chunk at once.
 
 use crate::bank::{Acc, Bank, CHUNK, KPB};
-use crate::cabinet::Cabinet;
+use crate::cabinet::{Cabinet, Duplex};
 use crate::design::*;
 use crate::leveling::Leveling;
 use crate::lid::Lid;
@@ -95,6 +95,18 @@ pub struct Engine {
     pedal: f64,
     pedal_travel: f64,
     pedal_exponent: f64,
+    pedal_start: f64,
+    pedal_full: f64,
+    sostenuto_down: bool,
+    sostenuto_keys: [bool; NKEYS],
+    pub touch_exponent: f64,
+    pub stereo_width: f64,
+    pub velocity_range: [f64; 2],
+    pub audience_mix: f64,
+    pub eq_gain: [f64; 3],
+    eq_state: [[f32; 2]; 2],
+    eq_coeff: [f32; 2],
+    key_levels: [f64; NKEYS],
     /// Master output gain.
     pub gain: f64,
     /// How much of the soundboard motion the strings feel (1 = physical).
@@ -107,6 +119,11 @@ pub struct Engine {
     pub knock: f64,
     pub release_noise: f64,
     pub soft_pedal_depth: f64,
+    pub pedal_noise: f64,
+    damper_motion: bool,
+    pedal_grazing: bool,
+    soft_motion: bool,
+    noise_seed: u32,
     /// Level of the longitudinal string force (1 = nominal).
     pub longitudinal: f64,
     idle: bool,
@@ -120,6 +137,10 @@ pub struct Engine {
     knock_buf: Vec<f32>,
     knock_pos: usize,
     knock_left: usize,
+    mech_l: Vec<f32>,
+    mech_r: Vec<f32>,
+    mech_pos: usize,
+    mech_left: usize,
     /// Per-key loudness levelling table and its switch.
     leveling_table: Leveling,
     pub leveling: bool,
@@ -154,6 +175,9 @@ pub struct Engine {
     pub cabinet_bands: [f64; 3],
     cabinet: Cabinet,
     pub lid_amount: f64,
+    pub lid_opening: f64,
+    pub duplex_amount: f64,
+    duplex: Duplex,
     lid: Lid,
     pub brightness: f64,
     body_coefficients: [f32; 3],
@@ -259,6 +283,18 @@ impl Engine {
             pedal: 0.0,
             pedal_travel: 0.0,
             pedal_exponent: 1.0,
+            pedal_start: 0.0,
+            pedal_full: 1.0,
+            sostenuto_down: false,
+            sostenuto_keys: [false; NKEYS],
+            touch_exponent: 1.0,
+            stereo_width: 1.0,
+            velocity_range: [1.0 / 127.0, 1.0],
+            audience_mix: 0.0,
+            eq_gain: [1.0; 3],
+            eq_state: [[0.0; 2]; 2],
+            eq_coeff: [200.0, 2500.0].map(|hz| -(-std::f64::consts::TAU * hz / fs).exp_m1() as f32),
+            key_levels: [1.0; NKEYS],
             gain: 0.013,
             sympathetic: 1.0,
             pedal_resonance: true,
@@ -266,6 +302,11 @@ impl Engine {
             knock: 1.0,
             release_noise: 1.0,
             soft_pedal_depth: 1.0,
+            pedal_noise: 0.0,
+            damper_motion: false,
+            pedal_grazing: false,
+            soft_motion: false,
+            noise_seed: 0x7A39B321,
             longitudinal: 1.0,
             idle: true,
             dirty: true,
@@ -276,6 +317,10 @@ impl Engine {
             knock_buf: vec![0.0; klen],
             knock_pos: 0,
             knock_left: 0,
+            mech_l: vec![0.0; klen],
+            mech_r: vec![0.0; klen],
+            mech_pos: 0,
+            mech_left: 0,
             leveling_table: Leveling::new(fs),
             leveling: true,
             max_ap,
@@ -300,6 +345,9 @@ impl Engine {
             cabinet_bands: [1.0; 3],
             cabinet: Cabinet::new(fs),
             lid_amount: 0.0,
+            lid_opening: 1.0,
+            duplex_amount: 0.0,
+            duplex: Duplex::new(fs),
             lid: Lid::new(fs),
             body_coefficients: [85.0, 740.0, 1_800.0].map(|hz| {
                 (1.0 - (-2.0 * std::f64::consts::PI * hz / fs).exp()) as f32
@@ -331,11 +379,11 @@ impl Engine {
         // Give the treble core more time to ring without changing the
         // prompt loss into the board or the hammer's contact duration.
         let treble_weight = k.treble_weight;
-        k.rate_after *= sustain.1 * (1.0 - 0.24 * treble_weight);
+        k.rate_after *= sustain.1 * (1.0 - 0.34 * treble_weight);
         k.rate_prompt = k.rate_after + extra;
         // Add a small frequency-dependent string loss in the treble so
         // upper partials fall away faster than the tonal core.
-        k.b3 *= 1.0 + 0.55 * treble_weight;
+        k.b3 *= 1.0 + 0.95 * treble_weight;
         let (zone, zf) = bridge_zone(k.midi);
         let mut sc = [0.0; NZONES];
         sc[zone] = 1.0 - zf;
@@ -374,7 +422,7 @@ impl Engine {
             shift = pull(c);
         }
         let mut v = Voice::with_hammer_table(fs, k, max_ap, max_bq, -TUNE_COMP * shift, hammer_table);
-        v.direct_g = crate::voicing::direct_gain(midi) * direct_share(midi) * (1.0 + 0.57 * treble_weight);
+        v.direct_g = crate::voicing::direct_gain(midi) * direct_share(midi) * (1.0 + 0.85 * treble_weight);
         v.set_morph(fs, &crate::morph::gains(midi, fs));
         v.set_coupling(c);
         v.set_sympathetic_lever(SYMPATHETIC_LEVER);
@@ -588,6 +636,42 @@ impl Engine {
         self.board.quiet = false;
     }
 
+    fn add_texture(&mut self, level: f64, seconds: f64, low_hz: f64, high_hz: f64, pan: f64) {
+        if level <= 0.0 {
+            return;
+        }
+        let samples = ((seconds * self.fs) as usize).clamp(4, self.mech_l.len() - 1);
+        let mask = self.mech_l.len() - 1;
+        let [slow, fast] = [low_hz, high_hz].map(|hz| 1.0 - (-std::f64::consts::TAU * hz / self.fs).exp());
+        let pan = pan.clamp(-1.0, 1.0);
+        let gl = (0.5 * (1.0 - pan)).sqrt();
+        let gr = (0.5 * (1.0 + pan)).sqrt();
+        let (mut low, mut high) = (0.0, 0.0);
+        for i in 0..samples {
+            self.noise_seed ^= self.noise_seed << 13;
+            self.noise_seed ^= self.noise_seed >> 17;
+            self.noise_seed ^= self.noise_seed << 5;
+            let sample = f64::from(self.noise_seed) / f64::from(u32::MAX) * 2.0 - 1.0;
+            low += slow * (sample - low);
+            high += fast * (sample - high);
+            let age = i as f64 / samples as f64;
+            let envelope = (age * 16.0).min(1.0) * (1.0 - age).powi(2);
+            let value = level * (high - low) * envelope;
+            let slot = (self.mech_pos + i) & mask;
+            self.mech_l[slot] += (value * gl) as f32;
+            self.mech_r[slot] += (value * gr) as f32;
+        }
+        self.mech_left = self.mech_left.max(samples);
+        self.idle = false;
+    }
+
+    pub fn set_soft_pedal_motion(&mut self, down: bool) {
+        if self.soft_motion != down {
+            self.soft_motion = down;
+            self.add_texture(self.pedal_noise * 0.25, 0.016, 70.0, 380.0, -0.25);
+        }
+    }
+
     /// `vel` in 0..1.
     pub fn note_on(&mut self, midi: usize, vel: f64) {
         self.note_on_with_soft_pedal(midi, vel, false);
@@ -599,6 +683,9 @@ impl Engine {
         }
         // The levelling table sits between the player and the model: it
         // only rescales the requested hammer velocity.
+        let input = ((127.0 * vel - 1.0) / 126.0).clamp(0.0, 1.0);
+        let [lo, hi] = self.velocity_range;
+        let vel = lo + (hi - lo) * input.powf(self.touch_exponent);
         let scale = if self.leveling { self.leveling_table.scale(midi, vel) } else { 1.0 };
         // The key bed shock goes with how fast the key was pressed, not
         // with what the levelling makes of it for this key's hammer.
@@ -629,6 +716,9 @@ impl Engine {
         // (strings that were ringing along start anew with the full design;
         // what they held is far below what the hammer puts into them)
         self.apply_voicing(idx, false);
+        let treble_weight = self.voices[idx].key.treble_weight;
+        self.voices[idx].excitation_gain = self.key_levels[idx];
+        self.voices[idx].set_contact_texture(self.knock * (1.0 - 0.42 * treble_weight));
         self.voices[idx].strike_with_pedal(v0, v_key, if soft { self.soft_pedal_depth } else { 0.0 });
         self.activate(idx);
         // the strike may have changed the key's lever (`SYMPATHETIC_LEVER`)
@@ -639,9 +729,19 @@ impl Engine {
         if self.knock > 0.0 {
             // Softer towards the top: against the short, thin notes above
             // C6 the same shock is heard as a hard click.
-            let treble = 1.0 - 0.5 * ((midi as f64 - 84.0) / 24.0).clamp(0.0, 1.0);
-            let action = 1.0 - 0.28 * self.voices[idx].key.treble_weight;
-            self.add_knock(self.knock * KNOCK_FORCE * treble * action * v_key, 0.003);
+            let treble = 1.0 - 0.22 * ((midi as f64 - 84.0) / 24.0).clamp(0.0, 1.0);
+            let action = 1.0 - 0.24 * treble_weight;
+            let register = (midi as f64 - MIDI_LO as f64) / (NKEYS - 1) as f64;
+            let pan = (register - 0.5) * 0.85;
+            let level = self.knock * KNOCK_FORCE * treble * action * v_key * self.key_levels[idx];
+            self.add_knock(0.84 * level, 0.003);
+            if midi >= 68 {
+                let body_weight = ((midi as f64 - 68.0) / 40.0).clamp(0.0, 1.0);
+                self.add_knock(0.28 * level * body_weight, 0.008);
+            }
+            self.add_texture(0.32 * level * (1.0 - 0.45 * treble_weight),
+                             0.007 - 0.004 * register, 260.0 + 740.0 * register,
+                             (2_200.0 + 3_800.0 * register) * (1.0 - 0.28 * treble_weight), pan);
         }
     }
 
@@ -661,18 +761,54 @@ impl Engine {
         let velocity = if velocity.is_finite() { velocity.clamp(0.0, 1.0) } else { 0.5 };
         v.held = false;
         v.set_release_velocity(velocity);
-        v.set_damper_pedal(self.pedal);
+        let lift = if self.sostenuto_keys[midi - MIDI_LO] { 1.0 } else { self.pedal };
+        v.set_damper_pedal(lift);
         let has_damper = v.key.damper_t60 > 0.0;
+        let motion = (v.string_motion() * 9.0).min(1.0);
         if self.release_noise > 0.0 {
             // Key return always excites the case. Felt landing contributes
             // only on damped strings, according to damper contact pressure.
-            let contact = if has_damper { (1.0 - self.pedal).powi(2) } else { 0.0 };
+            let contact = if has_damper { (1.0 - lift).powi(2) } else { 0.0 };
             let level = self.release_noise * KNOCK_FORCE * (0.4 + 1.2 * velocity);
             self.add_knock(-0.09 * level, 0.003);
             if contact > 0.0 {
-                self.add_knock(-0.15 * level * contact, 0.005);
+                let register = (midi as f64 - MIDI_LO as f64) / (NKEYS - 1) as f64;
+                let pan = (register - 0.5) * 0.85;
+                self.add_knock(-0.12 * level * contact, 0.005);
+                let grazing = if (0.10..0.70).contains(&self.pedal) { 1.0 } else { 0.45 };
+                self.add_texture(0.55 * level * motion * grazing * contact.sqrt(),
+                                 0.014, 650.0, 4_200.0, pan);
             }
         }
+    }
+
+    pub fn set_room_decay(&mut self, seconds: f64) {
+        self.room.set_decay(seconds);
+    }
+
+    pub fn set_key_level(&mut self, midi: usize, db: f64) {
+        if (MIDI_LO..MIDI_LO + NKEYS).contains(&midi) && db.is_finite() {
+            self.key_levels[midi - MIDI_LO] = 10.0_f64.powf(db.clamp(-6.0, 6.0) / 20.0);
+        }
+    }
+
+    pub fn set_sostenuto(&mut self, down: bool, capture: bool) {
+        if self.sostenuto_down == down { return; }
+        self.sostenuto_down = down;
+        for (latched, voice) in self.sostenuto_keys.iter_mut().zip(&mut self.voices) {
+            *latched = down && capture && voice.held && voice.key.damper_t60 > 0.0;
+            voice.set_damper_pedal(if *latched { 1.0 } else { self.pedal });
+        }
+    }
+
+    pub fn set_pedal_range(&mut self, start: f64, full: f64) {
+        self.pedal_start = start.clamp(0.0, 0.49);
+        self.pedal_full = full.clamp(0.51, 1.0);
+        self.update_damper_lift();
+    }
+
+    fn calibrated_travel(&self) -> f64 {
+        ((self.pedal_travel - self.pedal_start) / (self.pedal_full - self.pedal_start)).clamp(0.0, 1.0)
     }
 
     pub fn set_pedal(&mut self, down: bool) {
@@ -685,6 +821,29 @@ impl Engine {
             return;
         }
         self.pedal_travel = position.clamp(0.0, 1.0);
+        let moving = if self.damper_motion { self.pedal_travel > 0.05 } else { self.pedal_travel >= 0.12 };
+        if moving != self.damper_motion {
+            self.damper_motion = moving;
+            let polarity = if moving { 1.0 } else { -1.0 };
+            if self.pedal_noise > 0.0 {
+                self.add_knock(polarity * self.pedal_noise * 0.08, 0.014);
+                self.add_texture(self.pedal_noise * 0.35, 0.022, 55.0, 320.0, 0.0);
+            }
+        }
+        let travel = self.calibrated_travel();
+        let grazing = if self.pedal_grazing {
+            (0.08..=0.75).contains(&travel)
+        } else {
+            (0.12..=0.68).contains(&travel)
+        };
+        if grazing && !self.pedal_grazing && self.release_noise > 0.0 {
+            let motion = self.active.iter().filter(|&&i| !self.sostenuto_keys[i]).map(|&index| &self.voices[index])
+                .filter(|voice| !voice.held && voice.key.damper_t60 > 0.0)
+                .map(Voice::string_motion).fold(0.0_f64, f64::max);
+            self.add_texture(self.release_noise * 0.42 * (motion * 9.0).min(1.0),
+                             0.016, 580.0, 4_000.0, 0.0);
+        }
+        self.pedal_grazing = grazing;
         self.update_damper_lift();
     }
 
@@ -694,7 +853,7 @@ impl Engine {
     }
 
     fn update_damper_lift(&mut self) {
-        let position = self.pedal_travel.powf(self.pedal_exponent);
+        let position = self.calibrated_travel().powf(self.pedal_exponent);
         if position == self.pedal {
             return;
         }
@@ -702,7 +861,7 @@ impl Engine {
         self.pedal = position;
         for i in 0..NKEYS {
             let voice = &mut self.voices[i];
-            voice.set_damper_pedal(position);
+            voice.set_damper_pedal(if self.sostenuto_keys[i] { 1.0 } else { position });
             if position == 0.0 {
                 voice.keep_alive = false;
             } else if engage {
@@ -729,6 +888,11 @@ impl Engine {
     pub fn all_off(&mut self) {
         self.pedal = 0.0;
         self.pedal_travel = 0.0;
+        self.damper_motion = false;
+        self.pedal_grazing = false;
+        self.soft_motion = false;
+        self.sostenuto_keys.fill(false);
+        self.sostenuto_down = false;
         for (i, v) in self.voices.iter_mut().enumerate() {
             v.keep_alive = false;
             v.held = false;
@@ -746,11 +910,16 @@ impl Engine {
         self.room.reset();
         self.knock_buf.fill(0.0);
         self.knock_left = 0;
+        self.mech_l.fill(0.0);
+        self.mech_r.fill(0.0);
+        self.mech_left = 0;
         // a stale filter state here would be heard as a thump on the next note
         self.dip_s = [0.0; NOUT];
         self.body_state = [[0.0; 3]; 2];
+        self.eq_state = [[0.0; 2]; 2];
         self.cabinet.reset();
         self.lid.reset();
+        self.duplex.reset();
         self.idle = true;
     }
 
@@ -946,9 +1115,16 @@ impl Engine {
             self.cabinet.reset();
         }
         let lid_amount = self.lid_amount as f32;
+        let duplex_amount = self.duplex_amount as f32;
+        if duplex_amount == 0.0 && !self.duplex.is_quiet() {
+            self.duplex.reset();
+        }
         if lid_amount == 0.0 && !self.lid.is_quiet() {
             self.lid.reset();
         }
+        let [lo, mid_gain, hi] = self.eq_gain.map(|g| g as f32);
+        let audience = self.audience_mix as f32;
+        let mech_mask = self.mech_l.len() - 1;
         for t in 0..len {
             let mut board = [self.rad[0][t], self.rad[1][t]];
             for (signal, [low, broad, _]) in board.iter_mut().zip(&mut self.body_state) {
@@ -957,8 +1133,17 @@ impl Engine {
                 *signal += (0.55 * body) * (*broad - *low);
             }
             let bridge = [direct * self.acc.out[t][0].sum(), direct * self.acc.out[t][1].sum()];
-            let l = bo * board[0] + bridge[0] + ml[t];
-            let r = bo * board[1] + bridge[1] + mr[t];
+            let mut mech = [0.0f32; 2];
+            if self.mech_left > 0 {
+                mech[0] = self.mech_l[self.mech_pos];
+                mech[1] = self.mech_r[self.mech_pos];
+                self.mech_l[self.mech_pos] = 0.0;
+                self.mech_r[self.mech_pos] = 0.0;
+                self.mech_left -= 1;
+            }
+            self.mech_pos = (self.mech_pos + 1) & mech_mask;
+            let l = bo * board[0] + bridge[0] + ml[t] + mech[0];
+            let r = bo * board[1] + bridge[1] + mr[t] + mech[1];
             let [mut l, mut r] = [l + room_amount * wl[t], r + room_amount * wr[t]];
             if cabinet_amount > 0.0 {
                 let radiation = [bo * self.rad[0][t], bo * self.rad[1][t]];
@@ -966,14 +1151,43 @@ impl Engine {
                 l += rim_l;
                 r += rim_r;
             }
+            if duplex_amount > 0.0 {
+                let drive = [bridge[0] + 0.25 * bo * board[0], bridge[1] + 0.25 * bo * board[1]];
+                let [duplex_l, duplex_r] = self.duplex.step(drive);
+                l += duplex_amount * duplex_l;
+                r += duplex_amount * duplex_r;
+            }
             if lid_amount > 0.0 {
-                let [lid_l, lid_r] = self.lid.step([l, r]);
+                let [lid_l, lid_r] = self.lid.step([l, r], self.lid_opening as f32);
                 l += lid_amount * lid_l;
                 r += lid_amount * lid_r;
             }
             for (signal, [_, _, low]) in [&mut l, &mut r].into_iter().zip(&mut self.body_state) {
                 *low += bright * (*signal - *low);
                 *signal += brightness * (*signal - *low);
+            }
+            // At the audience end, blend the opposite-facing close pair with the
+            // board's far-field receivers. Let the room occupy more of that mix.
+            if audience > 0.0 {
+                let far_l = 0.52 * r + 0.48 * bo * self.rad[2][t] + 0.55 * room_amount * wr[t];
+                let far_r = 0.52 * l + 0.48 * bo * self.rad[3][t] + 0.55 * room_amount * wl[t];
+                l += audience * (far_l - l);
+                r += audience * (far_r - r);
+            }
+            for (sample, state) in [&mut l, &mut r].into_iter().zip(&mut self.eq_state) {
+                state[0] += self.eq_coeff[0] * (*sample - state[0]);
+                state[1] += self.eq_coeff[1] * (*sample - state[1]);
+                // Three complementary bands sum exactly to the input at unity.
+                *sample = *sample * mid_gain + (lo - mid_gain) * state[0] + (hi - mid_gain) * (*sample - state[1]);
+            }
+            // Adjust only the stereo difference before output limiting.
+            let spread = 0.5 * (self.stereo_width as f32 - 1.0) * (l - r);
+            if self.stereo_width == 0.0 {
+                l = 0.5 * (l + r);
+                r = l;
+            } else {
+                l += spread;
+                r -= spread;
             }
             self.out_l[off + t] = soft_clip(l * gain);
             self.out_r[off + t] = soft_clip(r * gain);
@@ -984,7 +1198,7 @@ impl Engine {
         while i < self.active.len() {
             let idx = self.active[i];
             let v = &mut self.voices[idx];
-            if v.is_silent() && !v.keep_alive && !v.held {
+            if v.is_silent() && !v.keep_alive && !v.held && !self.sostenuto_keys[idx] {
                 v.reset();
                 let b = &mut self.banks[idx / KPB];
                 b.clear_key(idx % KPB);
@@ -995,13 +1209,15 @@ impl Engine {
             }
             i += 1;
         }
-        if self.active.is_empty() && self.pending.is_empty() && self.knock_left == 0 && self.board.quiet && self.room.quiet && self.cabinet.is_quiet() && self.lid.is_quiet() {
+        if self.active.is_empty() && self.pending.is_empty() && self.knock_left == 0 && self.mech_left == 0 && self.board.quiet && self.room.quiet && self.cabinet.is_quiet() && self.lid.is_quiet() && self.duplex.is_quiet() {
             self.board.reset();
             self.room.reset();
             self.dip_s = [0.0; NOUT];
             self.body_state = [[0.0; 3]; 2];
+            self.eq_state = [[0.0; 2]; 2];
             self.cabinet.reset();
             self.lid.reset();
+            self.duplex.reset();
             self.idle = true;
         }
     }
@@ -1010,6 +1226,106 @@ impl Engine {
 #[cfg(test)]
 mod action_tests {
     use super::*;
+
+    #[test]
+    fn calibrated_dampers_and_sostenuto_follow_only_captured_keys() {
+        let mut piano = Engine::with_unison(48_000.0, Unison::Acoustic);
+        piano.set_pedal_range(0.16, 0.63);
+        piano.set_pedal_position(0.12);
+        assert_eq!(piano.pedal, 0.0);
+        piano.note_on(48, 0.6);
+        piano.set_sostenuto(true, true);
+        piano.note_off(48);
+        piano.note_on(60, 0.6);
+        piano.set_sostenuto(true, true);
+        piano.note_off(60);
+        piano.set_pedal_position(0.4);
+        assert!((piano.pedal - (0.4 - 0.16) / 0.47).abs() < 1e-10);
+        assert_eq!(piano.voices[48 - MIDI_LO].damp_target, 1.0);
+        assert!(piano.voices[60 - MIDI_LO].damp_target < 1.0);
+        piano.set_pedal_position(0.7);
+        piano.set_sostenuto(false, true);
+        assert_eq!(piano.voices[48 - MIDI_LO].damp_target, 1.0);
+        piano.set_pedal_position(0.0);
+        assert!(piano.voices[48 - MIDI_LO].damp_target < 1.0);
+        piano.note_on(60, 0.6);
+        piano.set_sostenuto(true, false);
+        piano.note_off(60);
+        assert!(piano.voices[60 - MIDI_LO].damp_target < 1.0);
+        piano.all_off();
+        assert!(!piano.sostenuto_down && !piano.sostenuto_keys.contains(&true));
+    }
+
+    #[test]
+    fn key_trim_changes_rendered_level_independently_of_touch_and_neighbours() {
+        let render = |db: f64, note: usize| {
+            let mut piano = Engine::with_unison(44_100.0, Unison::Acoustic);
+            piano.set_key_level(60, db);
+            piano.note_on(note, 0.55);
+            let mut energy = 0.0;
+            for _ in 0..48 {
+                piano.process(128);
+                for &sample in &piano.out_l[..128] { energy += f64::from(sample).powi(2); }
+            }
+            (piano.last_hammer_velocity, energy)
+        };
+        let (velocity, quiet) = render(-6.0, 60);
+        let (louder_velocity, loud) = render(6.0, 60);
+        assert_eq!(velocity, louder_velocity);
+        assert!((10.0 * (loud / quiet).log10() - 12.0).abs() < 1.0);
+        assert_eq!(render(-6.0, 61), render(6.0, 61));
+    }
+
+    #[test]
+    fn stereo_and_touch_controls_reach_the_audio_output() {
+        let mut piano = Engine::with_unison(48_000.0, Unison::Acoustic);
+        piano.touch_exponent = 2.0;
+        piano.note_on(72, 0.5);
+        let light = piano.last_hammer_velocity;
+        piano.touch_exponent = 0.5;
+        piano.note_on(72, 0.5);
+        assert!(piano.last_hammer_velocity > light);
+        piano.stereo_width = 0.0;
+        piano.audience_mix = 1.0;
+        piano.eq_gain = [0.5, 1.5, 2.0];
+        for _ in 0..10 {
+            piano.process(128);
+            assert_eq!(&piano.out_l[..128], &piano.out_r[..128]);
+        }
+        assert!(piano.out_l[..128].iter().any(|x| x.abs() > 1e-5));
+    }
+
+    #[test]
+    fn hard_strike_tension_is_bounded_and_returns_to_nominal() {
+        let mut engine = Engine::with_unison(48_000.0, Unison::Acoustic);
+        engine.note_on(60, 1.0);
+        let mut peak = 0.0_f32;
+        for _ in 0..48 {
+            engine.process(128);
+            peak = peak.max(engine.voices[60 - MIDI_LO].tension_delay_reduction());
+        }
+        assert!(peak > 0.0 && peak <= 0.25);
+        assert_eq!(engine.voices[60 - MIDI_LO].tension_delay_reduction(), 0.0);
+        assert!(engine.out_l[..128].iter().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn pedal_noise_uses_hysteresis_and_clears_on_reset() {
+        let mut engine = Engine::with_unison(48_000.0, Unison::Acoustic);
+        engine.pedal_noise = 1.0;
+        engine.set_pedal_position(0.13);
+        assert!(engine.knock_left > 0);
+        let before = engine.noise_seed;
+        engine.set_pedal_position(0.11);
+        engine.set_pedal_position(0.13);
+        assert_eq!(before, engine.noise_seed);
+        engine.set_pedal_position(0.02);
+        assert_ne!(before, engine.noise_seed);
+        engine.set_soft_pedal_motion(true);
+        engine.all_off();
+        assert_eq!(engine.knock_left, 0);
+        assert!(engine.knock_buf.iter().all(|&sample| sample == 0.0));
+    }
 
     #[test]
     fn fast_release_seats_felt_faster_and_drives_a_louder_key_return() {

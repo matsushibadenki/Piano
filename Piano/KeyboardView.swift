@@ -5,11 +5,6 @@ import AppKit
 import UIKit
 #endif
 
-func noteName(_ note: Int) -> String {
-    let names = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
-    return "\(names[note % 12])\(note / 12 - 1)"
-}
-
 struct KeyboardLayout {
     struct Accidental {
         let note: Int

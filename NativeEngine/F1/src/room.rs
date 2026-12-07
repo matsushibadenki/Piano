@@ -35,6 +35,7 @@ pub struct Room {
     pre: usize,
     lines: [Vec<f32>; NL],
     pos: [usize; NL],
+    fs: f64,
     g: [f32; NL],
     b: [f32; NL],
     lp: [f32; NL],
@@ -87,22 +88,8 @@ impl Room {
         let max_delay = taps.iter().flatten().map(|t| t.0).max().unwrap();
         // (a chunk is written before its reflections are read)
         let size = (max_delay + CHUNK + 2).next_power_of_two();
-        let mut lines: [Vec<f32>; NL] = Default::default();
-        let (mut g, mut b) = ([0.0; NL], [0.0; NL]);
-        let wc = 2.0 * std::f64::consts::PI * 4000.0 / fs;
-        for i in 0..NL {
-            let len = ((LINE_MS[i] * 1e-3 * fs).round() as usize) | 1;
-            lines[i] = vec![0.0; len];
-            let g_lo = 10f64.powf(-3.0 * len as f64 / (fs * T60_LO));
-            let g_hi = 10f64.powf(-3.0 * len as f64 / (fs * T60_HI));
-            // one-pole lowpass whose gain at 4 kHz is g_hi / g_lo
-            let rho2 = (g_hi / g_lo).powi(2);
-            let k = 1.0 - rho2 * wc.cos();
-            let bb = (k - (k * k - (1.0 - rho2).powi(2)).max(0.0).sqrt()) / (1.0 - rho2);
-            g[i] = g_lo as f32;
-            b[i] = bb as f32;
-        }
-        Room {
+        let lines = LINE_MS.map(|ms| vec![0.0; ((ms * 0.001 * fs).round() as usize) | 1]);
+        let mut room = Room {
             bufs: std::array::from_fn(|_| vec![0.0; size]),
             mask: size - 1,
             wpos: 0,
@@ -112,13 +99,30 @@ impl Room {
             pre: ((0.012 * fs) as usize).min(size - 1),
             lines,
             pos: [0; NL],
-            g,
-            b,
+            fs,
+            g: [0.0; NL],
+            b: [0.0; NL],
             lp: [0.0; NL],
             late_gain: 1.0,
             peak: 0.0,
             count: 0,
             quiet: true,
+        };
+        room.set_decay(T60_LO);
+        room
+    }
+
+    /// Low-band RT60 in seconds. Preserve the calibrated high/low decay ratio.
+    pub fn set_decay(&mut self, seconds: f64) {
+        let wc = std::f64::consts::TAU * 4000.0 / self.fs;
+        for i in 0..NL {
+            let log_gain = -3.0 * self.lines[i].len() as f64 / (self.fs * seconds);
+            let lo = 10f64.powf(log_gain);
+            let hi = 10f64.powf(log_gain * T60_LO / T60_HI);
+            let rho2 = (hi / lo).powi(2);
+            let k = 1.0 - rho2 * wc.cos();
+            self.g[i] = lo as f32;
+            self.b[i] = ((1.0 - rho2) / (k + (k*k - (1.0-rho2).powi(2)).max(0.0).sqrt())) as f32;
         }
     }
 
@@ -229,5 +233,26 @@ fn image(x: f64, len: f64, i: i32) -> f64 {
         i as f64 * len + x
     } else {
         (i + 1) as f64 * len - x
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_decay_changes_the_late_impulse_tail() {
+        let tail = |seconds: f64| {
+            let fs = 48_000.0;
+            let mut room = Room::new(fs);
+            room.set_decay(seconds);
+            let mut energy = 0.0;
+            for i in 0..48_000 {
+                let (l, r) = room.late([if i == 0 { 1.0 } else { 0.0 }; NF]);
+                if i > 24_000 { energy += f64::from(l*l + r*r); }
+            }
+            energy
+        };
+        assert!(tail(2.5) > 100.0 * tail(0.5));
     }
 }
