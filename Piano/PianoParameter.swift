@@ -12,6 +12,15 @@ enum PianoParameter: UInt32, CaseIterable {
     case volume = 8
     case filterCutoff = 9
     case filterSlope = 10
+    case actionNoise = 11
+    case releaseNoise = 12
+    case halfPedalResponse = 13
+    case softPedalDepth = 14
+    case cabinetResonance = 15
+    case cabinetBass = 16
+    case cabinetMid = 17
+    case cabinetTreble = 18
+    case lidReflection = 19
 
     var identifier: String {
         switch self {
@@ -25,7 +34,9 @@ enum PianoParameter: UInt32, CaseIterable {
         switch self {
         case .reverb: 30
         case .body: 45
-        case .resonance, .filterCutoff, .filterSlope: 100
+        case .lidReflection: 35
+        case .cabinetResonance: 0
+        case .resonance, .filterCutoff, .filterSlope, .softPedalDepth: 100
         default: 50
         }
     }
@@ -43,6 +54,15 @@ enum PianoParameter: UInt32, CaseIterable {
         case .volume: "Volume"
         case .filterCutoff: "Filter cutoff"
         case .filterSlope: "Filter slope"
+        case .actionNoise: "Key action noise"
+        case .releaseNoise: "Key release noise"
+        case .halfPedalResponse: "Half-pedal response"
+        case .softPedalDepth: "Soft pedal depth"
+        case .cabinetResonance: "Cabinet resonance"
+        case .cabinetBass: "Cabinet bass"
+        case .cabinetMid: "Cabinet mid"
+        case .cabinetTreble: "Cabinet treble"
+        case .lidReflection: "Lid reflection"
         }
     }
 

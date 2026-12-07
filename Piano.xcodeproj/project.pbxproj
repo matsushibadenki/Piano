@@ -18,6 +18,7 @@
 		172012D6E44A0FDA31CDFA28 /* PianoMIDI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2C8D0039E4B2A1D24382C6E /* PianoMIDI.swift */; };
 		19B90EBC0943CD9CB0CA2DD9 /* PianoAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69FE9207F1C27EF440CD60DC /* PianoAudio.swift */; };
 		1B6B646123199F3FB584A2D3 /* PianoPerformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BBEF5628DF1868DCF5C82A1 /* PianoPerformanceTests.swift */; };
+		1D09413FB8EC18E8C5254674 /* clair-de-lune.mid in Resources */ = {isa = PBXBuildFile; fileRef = FDBA4D9A0CAB3E7CB2731DB1 /* clair-de-lune.mid */; };
 		227552D7FEBF0B59493C409B /* PianoEventQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44F3FDB8E996E5AB3A0B5AAA /* PianoEventQueue.swift */; };
 		273280E1AB3A32B9A92CA940 /* MIDIFilePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D8DED53FCF4BBFE8D4AD19E /* MIDIFilePlayer.swift */; };
 		28C14F28F9CB0A46523DD04C /* PianoParameter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B7AC3131012E6360455D82C /* PianoParameter.swift */; };
@@ -54,6 +55,7 @@
 		C3760CA4E858C6D334000BC6 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = BC79DDB849C71082C0018EB3 /* InfoPlist.strings */; };
 		C7E608D976C35F6FE29ECAA8 /* PianoParameter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B7AC3131012E6360455D82C /* PianoParameter.swift */; };
 		C83B8BD9CBF336E343F531FF /* PianoAudioUnit.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B5A3B298D83B8BF55511DD16 /* PianoAudioUnit.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		CB649CEF551D000ED7471D9F /* clair-de-lune.mid in Resources */ = {isa = PBXBuildFile; fileRef = FDBA4D9A0CAB3E7CB2731DB1 /* clair-de-lune.mid */; };
 		CBB408F9C0668635E7FF51E0 /* anime.umd.min.js in Resources */ = {isa = PBXBuildFile; fileRef = 35047CC409E37A07661BD39B /* anime.umd.min.js */; };
 		CD4ABD6F0543F4A6278CC155 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = BC79DDB849C71082C0018EB3 /* InfoPlist.strings */; };
 		CDB2CCE4725C9B9BBDD2F0BC /* PianoMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7C8FEBC8CCC3AF5B778C3E6 /* PianoMotion.swift */; };
@@ -138,6 +140,7 @@
 		F2C8D0039E4B2A1D24382C6E /* PianoMIDI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PianoMIDI.swift; sourceTree = "<group>"; };
 		F7C8FEBC8CCC3AF5B778C3E6 /* PianoMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PianoMotion.swift; sourceTree = "<group>"; };
 		F9C1ACCA4CBF85FC120199A3 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
+		FDBA4D9A0CAB3E7CB2731DB1 /* clair-de-lune.mid */ = {isa = PBXFileReference; lastKnownFileType = audio.midi; path = "clair-de-lune.mid"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -182,6 +185,14 @@
 			path = Tests;
 			sourceTree = "<group>";
 		};
+		A8A9F9259CB5898AC9CF7ED4 /* Demos */ = {
+			isa = PBXGroup;
+			children = (
+				FDBA4D9A0CAB3E7CB2731DB1 /* clair-de-lune.mid */,
+			);
+			path = Demos;
+			sourceTree = "<group>";
+		};
 		AE7E2D3E6B936C22DB14B660 /* F1 */ = {
 			isa = PBXGroup;
 			children = (
@@ -223,6 +234,7 @@
 				F2C8D0039E4B2A1D24382C6E /* PianoMIDI.swift */,
 				1B2B9C455175179828B75621 /* PianoModel.swift */,
 				6B7AC3131012E6360455D82C /* PianoParameter.swift */,
+				A8A9F9259CB5898AC9CF7ED4 /* Demos */,
 				BC79DDB849C71082C0018EB3 /* InfoPlist.strings */,
 				404FFC6846D605CBF1753E3F /* Localizable.strings */,
 				568C47C48692C73D822E549A /* Standalone */,
@@ -376,6 +388,7 @@
 				01E27CDCA7D639A41BAD3A10 /* LICENSE in Resources */,
 				87F79A44780D32CA3BF1FD63 /* Localizable.strings in Resources */,
 				CBB408F9C0668635E7FF51E0 /* anime.umd.min.js in Resources */,
+				1D09413FB8EC18E8C5254674 /* clair-de-lune.mid in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -398,6 +411,7 @@
 				63D2F77B05492515EDC27223 /* LICENSE in Resources */,
 				A72EBCB5FFDBD20E237E51D6 /* Localizable.strings in Resources */,
 				EC2945CECBE2103152CBDDDD /* anime.umd.min.js in Resources */,
+				CB649CEF551D000ED7471D9F /* clair-de-lune.mid in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

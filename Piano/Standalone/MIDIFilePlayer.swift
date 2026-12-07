@@ -68,7 +68,7 @@ final class MIDIFilePlayer: ObservableObject {
                     switch event.message {
                     case let .press(channel, note, _):
                         held[channel * 128 + note, default: 0] += 1
-                    case let .release(channel, note):
+                    case let .release(channel, note, _):
                         let key = channel * 128 + note
                         if let count = held[key], count > 1 {
                             held[key] = count - 1

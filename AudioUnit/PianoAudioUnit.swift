@@ -182,9 +182,9 @@ private final class InstrumentRender {
         case let .press(channel, note, velocity):
             keys[note] |= UInt16(1) << channel
             model.noteOn(note, velocity: Float(velocity) / 127, soft: soft)
-        case let .release(channel, note):
+        case let .release(channel, note, velocity):
             keys[note] &= ~(UInt16(1) << channel)
-            if keys[note] == 0 { model.noteOff(note) }
+            if keys[note] == 0 { model.noteOff(note, velocity: velocity.map { Float($0) / 127 } ?? 0.5) }
         case let .damper(value):
             model.sustain(Float(value) / 127)
         case let .soft(down):

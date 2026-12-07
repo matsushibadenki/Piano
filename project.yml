@@ -32,7 +32,7 @@ targetTemplates:
     sources:
       - AudioUnit/PianoAudioUnit.swift
       - path: Piano
-        excludes: [PianoApp.swift, KeyboardView.swift, PianoAudio.swift, MIDIInput.swift, Standalone]
+        excludes: [PianoApp.swift, KeyboardView.swift, PianoAudio.swift, MIDIInput.swift, Standalone, Demos]
     settings:
       base:
         PRODUCT_NAME: PianoAudioUnit

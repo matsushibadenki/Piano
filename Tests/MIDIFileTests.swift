@@ -8,7 +8,7 @@ final class MIDIFileTests: XCTestCase {
              0x00, 0xFF, 0x2F, 0x00],
             [0x00, 0x90, 60, 100,
              0x83, 0x60, 0xB0, 64, 63,
-             0x83, 0x60, 0x80, 60, 0,
+             0x83, 0x60, 0x80, 60, 38,
              0x00, 0xFF, 0x2F, 0x00]
         ])
         let midi = try MIDIFile(name: "Tempo test", data: data)
@@ -18,7 +18,7 @@ final class MIDIFileTests: XCTestCase {
         }
         guard case .press(channel: 0, note: 60, velocity: 100) = midi.events.first?.message,
               case .damper(63) = midi.events.dropFirst().first?.message,
-              case .release(channel: 0, note: 60) = midi.events.last?.message else {
+              case .release(channel: 0, note: 60, velocity: 38) = midi.events.last?.message else {
             return XCTFail("Unexpected note or pedal messages")
         }
     }

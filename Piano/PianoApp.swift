@@ -12,9 +12,9 @@ struct PianoApp: App {
         #if os(macOS)
         Window(Text(verbatim: language.windowTitle), id: "instrument") {
             PianoView()
-                .frame(minWidth: 600, minHeight: 310, maxHeight: 360)
+                .frame(minWidth: 600, minHeight: 460, maxHeight: 550)
         }
-        .defaultSize(width: 960, height: 330)
+        .defaultSize(width: 960, height: 460)
         .windowResizability(.contentSize)
         #else
         WindowGroup { PianoView() }
@@ -33,6 +33,7 @@ struct PianoView: View {
     @AppStorage(PianoParameter.filterSlope.storageKey) private var filterSlope = PianoParameter.filterSlope.defaultPercent
     @StateObject private var filePlayer = MIDIFilePlayer()
     @State private var midiFile: MIDIFile?
+    @State private var isSoundTest = false
     @State private var scrubPosition: TimeInterval?
     @State private var importingMIDI = false
     @State private var midiImportFailed = false
@@ -45,31 +46,42 @@ struct PianoView: View {
 
     @ViewBuilder private var instrumentLayout: some View {
         #if os(macOS)
-        VStack(spacing: 8) {
-            toneControls(columns: Self.orderedControls.count)
-            controls.modifier(PianoReveal(delay: 0.035))
-            retryAudio
-            keyboard(layout: .full, showLabels: true, miniature: true)
-                .frame(minHeight: 76, idealHeight: 112, maxHeight: 112)
-                .modifier(PianoReveal(delay: 0.07))
-            performanceControls.modifier(PianoReveal(delay: 0.105))
+        GeometryReader { proxy in
+            VStack(spacing: 8) {
+                toneControls(width: proxy.size.width - 32)
+                controls.modifier(PianoReveal(delay: 0.035))
+                retryAudio
+                keyboard(layout: .full, showLabels: true, miniature: true)
+                    .frame(minHeight: 76, idealHeight: 112, maxHeight: 112)
+                    .modifier(PianoReveal(delay: 0.07))
+                performanceControls.modifier(PianoReveal(delay: 0.105))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxHeight: .infinity)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxHeight: .infinity)
         #else
         GeometryReader { proxy in
             let wide = proxy.size.width >= 580
             let compact = proxy.size.height < 450
             VStack(spacing: compact ? 8 : 12) {
-                let fitsOneRow = proxy.size.width - 32 >= fullToneRowWidth
-                if compact && !fitsOneRow {
+                if compact {
                     ScrollView(.horizontal) {
-                        toneControls(columns: Self.orderedControls.count).frame(width: fullToneRowWidth)
+                        HStack(alignment: .top, spacing: Self.panelGap) {
+                            ForEach(Self.tonePanels) { tonePanel($0) }
+                        }
                     }
-                    .scrollIndicators(.hidden)
+                    .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    toneControls(columns: fitsOneRow ? Self.orderedControls.count : 5)
+                    let width = proxy.size.width - 32
+                    ViewThatFits(in: .vertical) {
+                        toneControls(width: width)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ScrollView {
+                            toneControls(width: width)
+                        }
+                    }
+                    .frame(maxHeight: proxy.size.height * 0.58)
                 }
                 retryAudio
                 controls.modifier(PianoReveal(delay: 0.035))
@@ -186,36 +198,86 @@ struct PianoView: View {
                      onAccessibilityPlay: playAccessibleNote)
     }
 
-    private static let orderedControls: [PianoParameter] = [
-        .hammer, .brightness, .decay, .unison, .inharmonicity, .resonance, .body, .reverb, .filterCutoff, .volume
+    private struct TonePanel: Identifiable {
+        let id: String
+        let parameters: [PianoParameter]
+    }
+
+    private static let panelGap: CGFloat = 6
+    private static let tonePanels: [TonePanel] = [
+        TonePanel(id: "Voicing", parameters: [.hammer, .brightness, .unison, .inharmonicity]),
+        TonePanel(id: "Action & pedals", parameters: [.actionNoise, .releaseNoise, .halfPedalResponse, .softPedalDepth]),
+        TonePanel(id: "Soundboard & space", parameters: [.decay, .resonance, .body, .reverb]),
+        TonePanel(id: "Cabinet", parameters: [.cabinetResonance, .cabinetBass, .cabinetMid, .cabinetTreble]),
+        TonePanel(id: "Output", parameters: [.lidReflection, .filterCutoff, .filterSlope, .volume]),
     ]
 
-    private func toneControls(columns: Int) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(stride(from: 0, to: Self.orderedControls.count, by: columns)), id: \.self) { start in
-                let end = min(start + columns, Self.orderedControls.count)
-                HStack(spacing: 4) {
-                    ForEach(Self.orderedControls[start..<end], id: \.self) { parameter in
-                        SoundKnob(parameter: parameter) {
-                            audio.setParameter(parameter, percent: $0)
-                        }
-                        .frame(width: knobWidth(for: parameter))
-                        .modifier(PianoReveal(delay: Double(Self.orderedControls.firstIndex(of: parameter) ?? 0) * 0.012))
-                    }
+    private func toneControls(width: CGFloat) -> some View {
+        let rows = tonePanelRows(width: width)
+        return VStack(alignment: .leading, spacing: Self.panelGap) {
+            ForEach(rows.indices, id: \.self) { index in
+                HStack(alignment: .top, spacing: Self.panelGap) {
+                    ForEach(rows[index]) { tonePanel($0) }
                     Spacer(minLength: 0)
                 }
             }
         }
     }
 
-    private var fullToneRowWidth: CGFloat {
-        Self.orderedControls.reduce(0) { $0 + knobWidth(for: $1) } + CGFloat(Self.orderedControls.count - 1) * 4
+    private func tonePanelRows(width: CGFloat) -> [[TonePanel]] {
+        var rows: [[TonePanel]] = [[]]
+        var remaining = width
+        for panel in Self.tonePanels {
+            let panelWidth = panel.parameters.reduce(CGFloat(16)) { $0 + knobWidth(for: $1) }
+                + CGFloat(panel.parameters.count - 1) * 4
+            if panelWidth > remaining, rows.last?.isEmpty == false {
+                rows.append([])
+                remaining = width
+            }
+            rows[rows.count - 1].append(panel)
+            remaining -= panelWidth + Self.panelGap
+        }
+        return rows
+    }
+
+    private func tonePanel(_ panel: TonePanel) -> some View {
+        let edge = RoundedRectangle(cornerRadius: 8)
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(LocalizedStringKey(panel.id))
+                .font(SynthControlFinish.legend)
+                .foregroundStyle(brass)
+                .textCase(.uppercase)
+                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .top, spacing: 4) {
+                ForEach(panel.parameters, id: \.self) { parameter in
+                    Group {
+                        if parameter == .filterSlope {
+                            filterSlopeSwitch
+                        } else {
+                            SoundKnob(parameter: parameter) {
+                                audio.setParameter(parameter, percent: $0)
+                            }
+                        }
+                    }
+                    .frame(width: knobWidth(for: parameter))
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(.black.opacity(0.18), in: edge)
+        .overlay {
+            edge.strokeBorder(brass.opacity(0.30), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
     }
 
     private func knobWidth(for parameter: PianoParameter) -> CGFloat {
         switch parameter {
         case .body, .inharmonicity: 64
-        case .brightness, .resonance, .reverb: 54
+        case .brightness, .resonance, .reverb, .filterSlope,
+             .actionNoise, .releaseNoise, .halfPedalResponse, .softPedalDepth,
+             .cabinetResonance, .cabinetBass, .cabinetMid, .cabinetTreble: 54
         default: 46
         }
     }
@@ -349,16 +411,17 @@ struct PianoView: View {
 
     private var damperControl: some View {
         let percent = performance.damper.formatted(.percent.precision(.fractionLength(0)).locale(language.locale))
-        return HStack(spacing: 10) {
+        return HStack(spacing: 6) {
+            soundTestButton
             midiFileMenu
-            filterSlopeMenu
-            iconButton("waveform.path", label: "Toggle damper pedal") {
-                performance.pedal = performance.pedal == 0 ? 100 : 0
-            }
-            .background(brass.opacity(0.06 + Double(performance.damper) * 0.22),
-                        in: RoundedRectangle(cornerRadius: 12))
-            .animation(PianoMotion.control.animation(reduceMotion: reduceMotion), value: performance.damper)
-            .accessibilityValue(Text(percent))
+            let damperSwitch = Binding(
+                get: { performance.pedal > 0 },
+                set: { performance.pedal = $0 ? 100 : 0 }
+            )
+            Toggle("Toggle damper pedal", isOn: damperSwitch)
+                .toggleStyle(SynthSwitchStyle(symbol: "waveform.path", light: Double(performance.damper)))
+                .accessibilityValue(Text(percent))
+                .help(Text("Toggle damper pedal"))
             Slider(value: $performance.pedal, in: 0...100, step: 1) {
                 Text("Damper pedal")
             }
@@ -373,27 +436,52 @@ struct PianoView: View {
         .onChange(of: performance.pedal) { _, _ in audio.send(.damper(performance.damper)) }
     }
 
-    private var filterSlopeMenu: some View {
-        Menu {
-            Picker("Filter slope", selection: $filterSlope) {
-                Text(verbatim: "12 dB/oct").tag(0)
-                Text(verbatim: "24 dB/oct").tag(100)
-            }
-        } label: {
-            Label(filterSlope < 50 ? "12 dB/oct" : "24 dB/oct", systemImage: "line.3.horizontal.decrease")
-                .font(.caption.monospacedDigit())
+    private var filterSlopeSwitch: some View {
+        let steep = Binding(
+            get: { filterSlope >= 50 },
+            set: { filterSlope = $0 ? 100 : 0 }
+        )
+        let slope = filterSlope >= 50 ? "24 dB/oct" : "12 dB/oct"
+        return VStack(spacing: 1) {
+            Text("Filter slope")
                 .lineLimit(1)
-                .frame(minHeight: 44)
+                .minimumScaleFactor(0.6)
+                .accessibilityHidden(true)
+            Toggle("Filter slope", isOn: steep)
+                .toggleStyle(SynthSwitchStyle(symbol: "line.3.horizontal.decrease"))
+                .accessibilityValue(Text(verbatim: slope))
+                .help(Text("Filter slope"))
+            Text(verbatim: slope)
+                .foregroundStyle(SynthControlFinish.muted)
+                .accessibilityHidden(true)
         }
-        .menuIndicator(.hidden)
-        .menuStyle(.borderlessButton)
-        .foregroundStyle(brass)
-        .accessibilityLabel(Text("Filter slope"))
-        .accessibilityValue(Text(verbatim: filterSlope < 50 ? "12 dB/oct" : "24 dB/oct"))
-        .help(Text("Filter slope"))
+        .font(SynthControlFinish.legend)
+        .foregroundStyle(SynthControlFinish.ink)
         .onChange(of: filterSlope, initial: true) { _, value in
             audio.setParameter(.filterSlope, percent: value)
         }
+    }
+
+    private var soundTestButton: some View {
+        let testing = isSoundTest && filePlayer.playing
+        let label: LocalizedStringKey = testing ? "Stop Clair de lune" : "Test sound with Clair de lune"
+        return iconButton(testing ? "stop.fill" : "play.circle", label: label) {
+            if testing {
+                stopFilePlayback()
+                return
+            }
+            guard let url = Bundle.main.url(forResource: "clair-de-lune", withExtension: "mid"),
+                  let demo = try? MIDIFile(name: "Clair de lune", data: Data(contentsOf: url)) else {
+                midiImportFailed = true
+                return
+            }
+            stopFilePlayback()
+            midiFile = demo
+            isSoundTest = true
+            filePlayer.play(demo, receive: receiveFileEvent, finished: releaseFileInput)
+        }
+        .disabled(!audio.ready)
+        .help(Text(label))
     }
 
     private var midiFileMenu: some View {
@@ -434,6 +522,7 @@ struct PianoView: View {
                 try Task.checkCancellation()
                 stopFilePlayback()
                 midiFile = file
+                isSoundTest = false
             } catch {
                 if !Task.isCancelled { midiImportFailed = true }
             }
@@ -456,17 +545,9 @@ struct PianoView: View {
     }
 
     private func pedalToggle(_ symbol: String, label: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
-            Label(label, systemImage: symbol)
-                .labelStyle(.iconOnly)
-                .frame(width: 44, height: 44)
-                .foregroundStyle(isOn.wrappedValue ? Color.black : brass)
-                .background(isOn.wrappedValue ? brass : .white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-                .animation(PianoMotion.control.animation(reduceMotion: reduceMotion), value: isOn.wrappedValue)
-        }
-        .toggleStyle(.button)
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(label))
+        Toggle(isOn: isOn) { Text(label) }
+            .toggleStyle(SynthSwitchStyle(symbol: symbol))
+            .help(Text(label))
     }
 
     private var rangeDescription: String {
@@ -548,6 +629,56 @@ private enum SynthControlFinish {
     static let legend = Font.system(size: 9, weight: .semibold, design: .monospaced)
 }
 
+private struct SynthControlFace: View {
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(LinearGradient(colors: [.black, Color(white: 0.21), .black],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay { Circle().strokeBorder(.black, lineWidth: 1) }
+                .shadow(color: .black.opacity(0.65), radius: 2, x: 1, y: 2)
+                .frame(width: 31, height: 31)
+            Circle()
+                .fill(AngularGradient(colors: [Color(white: 0.75), Color(white: 0.25), .white,
+                                               Color(white: 0.35), Color(white: 0.75)], center: .center))
+                .frame(width: 19, height: 19)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct SynthSwitchStyle: ToggleStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let symbol: String
+    var light: Double? = nil
+
+    func makeBody(configuration: Configuration) -> some View {
+        let intensity = light ?? (configuration.isOn ? 1 : 0)
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            ZStack {
+                SynthControlFace()
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color(white: 0.08))
+                Capsule()
+                    .fill(SynthControlFinish.amber.opacity(0.22 + intensity * 0.78))
+                    .frame(width: 5, height: 2)
+                    .offset(y: -12)
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .animation(PianoMotion.control.animation(reduceMotion: reduceMotion), value: intensity)
+        }
+        .buttonStyle(PianoButtonStyle())
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+                .toggleStyle(.switch)
+        }
+    }
+}
+
 private struct SoundKnob: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
@@ -565,10 +696,21 @@ private struct SoundKnob: View {
     private var value: Int { Int(parameter.boundedPercent(Float(percent))) }
     private var readout: String { value.formatted(.percent.scale(1).locale(locale)) }
 
+    private var panelLabel: LocalizedStringKey {
+        switch parameter {
+        case .actionNoise: "Action noise"
+        case .releaseNoise: "Release noise"
+        case .halfPedalResponse: "Half-pedal"
+        case .softPedalDepth: "Soft pedal"
+        case .cabinetResonance: "Cabinet level"
+        default: LocalizedStringKey(parameter.title)
+        }
+    }
+
     var body: some View {
         let label = LocalizedStringKey(parameter.title)
         VStack(spacing: 1) {
-            Text(label)
+            Text(panelLabel)
                 .font(SynthControlFinish.legend)
                 .foregroundStyle(SynthControlFinish.ink)
                 .lineLimit(1)
@@ -610,16 +752,7 @@ private struct SoundKnob: View {
                     context.stroke(mark, with: .color(SynthControlFinish.ink.opacity(0.62)), lineWidth: 1)
                 }
             }
-            Circle()
-                .fill(LinearGradient(colors: [.black, Color(white: 0.21), .black],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay { Circle().strokeBorder(.black, lineWidth: 1) }
-                .shadow(color: .black.opacity(0.65), radius: 2, x: 1, y: 2)
-                .frame(width: 31, height: 31)
-            Circle()
-                .fill(AngularGradient(colors: [Color(white: 0.75), Color(white: 0.25), .white,
-                                               Color(white: 0.35), Color(white: 0.75)], center: .center))
-                .frame(width: 19, height: 19)
+            SynthControlFace()
             Capsule()
                 .fill(SynthControlFinish.ink)
                 .frame(width: 1.5, height: 5)
@@ -655,7 +788,7 @@ private struct KeyWindow: Hashable {
 struct PianoView_Previews: PreviewProvider {
     static var previews: some View {
         #if os(macOS)
-        PianoView(playsAudio: false).frame(width: 960, height: 330)
+        PianoView(playsAudio: false).frame(width: 960, height: 460)
         #else
         Group {
             PianoView(playsAudio: false)

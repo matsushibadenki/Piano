@@ -147,10 +147,14 @@ struct MIDIFile: Sendable {
                 switch type {
                 case MusicEventType(kMusicEventType_MIDINoteMessage) where size >= MemoryLayout<MIDINoteMessage>.size:
                     let note = data.loadUnaligned(as: MIDINoteMessage.self)
-                    if note.channel < 16, note.channel != 9, note.velocity > 0, note.duration > 0 {
+                    if note.channel < 16, note.channel != 9, (21...108).contains(note.note),
+                       note.velocity > 0, note.duration > 0 {
                         try append(PianoMIDI(status: 0x90 | note.channel, first: note.note, second: note.velocity),
                                    at: beat, in: sequence, to: &events)
-                        try append(PianoMIDI(status: 0x80 | note.channel, first: note.note, second: 0),
+                        // AudioToolbox uses zero for an unknown file release velocity.
+                        let release = PianoMIDI.release(channel: Int(note.channel), note: Int(note.note),
+                                                       velocity: note.releaseVelocity == 0 ? nil : Int(note.releaseVelocity))
+                        try append(release,
                                    at: beat + Double(note.duration), in: sequence, to: &events)
                     }
                 case MusicEventType(kMusicEventType_MIDIChannelMessage) where size >= MemoryLayout<MIDIChannelMessage>.size:

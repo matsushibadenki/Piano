@@ -109,6 +109,8 @@ pub struct Voice {
     long: Longitudinal,
     /// Round-trip gain of the damper as it is asked for (1: lifted).
     pub damp_target: f64,
+    pub(crate) damper_low_coefficient: f32,
+    pub(crate) damper_close_coefficient: f32,
     pub decay_gain: f64,
     damp_on: f64,
     pub held: bool,
@@ -316,6 +318,8 @@ impl Voice {
             f_prev: [0.0; MAX_STRINGS],
             long,
             damp_target: damp_on,
+            damper_close_coefficient: (1.0 - (-1.0 / (0.004 * fs)).exp()) as f32,
+            damper_low_coefficient: (1.0 - (-2.0 * PI * (2.6 * key.f1).clamp(950.0, 4_800.0) / fs).exp()) as f32,
             decay_gain: 1.0,
             damp_on,
             held: false,
@@ -409,10 +413,10 @@ impl Voice {
     }
 
     pub fn strike(&mut self, v0: f64) {
-        self.strike_with_pedal(v0, v0, false);
+        self.strike_with_pedal(v0, v0, 0.0);
     }
 
-    pub(crate) fn strike_with_pedal(&mut self, v0: f64, v_key: f64, soft: bool) {
+    pub(crate) fn strike_with_pedal(&mut self, v0: f64, v_key: f64, soft_depth: f64) {
         // A close string component can dominate the opening transient.
         // Reduce its high partials more on gentle attacks, then return
         // to the steady radiation as the soundboard response develops.
@@ -421,13 +425,13 @@ impl Voice {
         self.attack_remaining = self.attack_duration;
         // The lateral shift takes the hammer off the outer string of a
         // trichord and brings less compacted felt into contact.
-        self.hammer_strings = if soft { self.key.n_struck.min(2) } else { self.key.n_struck };
+        self.hammer_strings = if soft_depth > 0.0 { self.key.n_struck.min(2) } else { self.key.n_struck };
         self.k_scale = self.key.strike;
-        if soft {
+        if soft_depth > 0.0 {
             // Short treble strings are especially sensitive to long contact:
             // an overly soft hammer can cancel part of the fundamental.
             let treble = ((self.key.midi as f64 - 84.0) / 24.0).clamp(0.0, 1.0);
-            let felt = 0.65 + 0.25 * treble;
+            let felt = 1.0 - soft_depth * (0.35 - 0.25 * treble);
             for scale in &mut self.k_scale[..self.hammer_strings] {
                 *scale *= felt;
             }
@@ -458,6 +462,13 @@ impl Voice {
     pub(crate) fn direct_low_pass(&self) -> f64 {
         let remaining = self.attack_remaining as f64 / self.attack_duration as f64;
         self.direct_lp_c * (1.0 - self.attack_radiation * remaining * remaining)
+    }
+
+    pub(crate) fn set_release_velocity(&mut self, velocity: f64) {
+        // A slowly returning key lets the felt settle onto the string over
+        // a longer interval. Keep the eventual felt pressure pedal-driven.
+        let seconds = 0.004 * 2.0_f64.powf(1.0 - 2.0 * velocity);
+        self.damper_close_coefficient = (-(-self.dt / seconds).exp_m1()) as f32;
     }
 
     pub fn lift_damper(&mut self) {
@@ -529,13 +540,14 @@ impl Voice {
             let fi;
             if i < self.hammer_strings {
                 let v_free = a[l] as f64 + b[l] as f64;
-                let xi0 = h.y - (self.ys[i] + dt * v_free);
+                let felt = h.y - self.key.contact_gaps[i];
+                let xi0 = felt - (self.ys[i] + dt * v_free);
                 let hf = (1.0 + self.hyst * (xi0.max(0.0) - self.xi_prev[i]) / dt).clamp(0.5, 1.5);
                 let force = solve_force(h.k * self.k_scale[i] * hf, h.p, xi0, c_f, self.f_prev[i], &h.pow_tab);
                 self.f_prev[i] = force;
                 fi = force * self.inv2z;
                 self.ys[i] += dt * (v_free + fi);
-                self.xi_prev[i] = (h.y - self.ys[i]).max(0.0);
+                self.xi_prev[i] = (felt - self.ys[i]).max(0.0);
                 f_tot += force;
                 if i == 0 {
                     f_first = fi;

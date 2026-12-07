@@ -156,6 +156,8 @@ pub struct KeyParams {
     pub hammer_p: f64,
     /// Striking point as a fraction of the string length.
     pub strike_ratio: f64,
+    /// Felt clearance of each string relative to the first contact [m].
+    pub contact_gaps: [f64; MAX_STRINGS],
     /// Decay rate of the in-phase (bridge-coupled) mode [dB/s].
     pub rate_prompt: f64,
     /// Decay rate of the uncoupled modes (internal losses) [dB/s].
@@ -203,6 +205,14 @@ impl Unison {
         }
         if matches!(self, Self::Acoustic) && key.n_struck > 1 {
             let strings = key.n_struck;
+            // Minute differences in string height spread out contact with
+            // the felt, especially on a slow strike. Keep the offsets fixed
+            // per key so repeated performances stay deterministic.
+            let clearance = interp(midi as f64, &[(33.0, 24e-6), (60.0, 30e-6), (108.0, 15e-6)], false);
+            for i in 1..strings {
+                let variation = 0.85 + 0.30 * hash01(midi as u32 * 16 + i as u32);
+                key.contact_gaps[i] = clearance * variation * i as f64 / (strings - 1) as f64;
+            }
             let detune = &mut key.detune[..strings];
             let center = detune.iter().sum::<f64>() / strings as f64;
             // Keep the pitch center while letting some keys cross from
@@ -345,6 +355,7 @@ pub fn key_params(midi: usize) -> KeyParams {
         hammer_k,
         hammer_p,
         strike_ratio,
+        contact_gaps: [0.0; MAX_STRINGS],
         rate_prompt,
         rate_after,
         b3,
@@ -682,6 +693,9 @@ mod unison_tests {
             let strings = match midi { 21..=32 => 1, 33..=44 => 2, _ => 3 };
             assert_eq!(acoustic.n_struck, strings);
             assert_eq!(acoustic.n_wg, original.n_wg);
+            assert_eq!(acoustic.contact_gaps[0], 0.0);
+            assert!(acoustic.contact_gaps[..strings].windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(acoustic.contact_gaps[strings..].iter().all(|&gap| gap == 0.0));
 
             if strings == 1 {
                 assert_eq!(acoustic.detune, original.detune);

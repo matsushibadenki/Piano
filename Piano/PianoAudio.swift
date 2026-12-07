@@ -106,7 +106,7 @@ private extension PianoEvent {
     func apply(to model: PianoModel) {
         switch self {
         case let .noteOn(note, velocity, soft): model.noteOn(note, velocity: velocity, soft: soft)
-        case let .noteOff(note): model.noteOff(note)
+        case let .noteOff(note, velocity): model.noteOff(note, velocity: velocity)
         case let .damper(position): model.sustain(position)
         case .allOff: model.releaseAll()
         }

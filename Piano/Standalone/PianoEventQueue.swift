@@ -2,7 +2,7 @@ import Synchronization
 
 enum PianoEvent: Equatable {
     case noteOn(Int, velocity: Float, soft: Bool)
-    case noteOff(Int)
+    case noteOff(Int, velocity: Float = 0.5)
     case damper(Float)
     case allOff
 }

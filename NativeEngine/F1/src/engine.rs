@@ -21,8 +21,10 @@
 //! for the whole chunk at once.
 
 use crate::bank::{Acc, Bank, CHUNK, KPB};
+use crate::cabinet::Cabinet;
 use crate::design::*;
 use crate::leveling::Leveling;
+use crate::lid::Lid;
 use crate::room::{Room, NF};
 use crate::soundboard::{Soundboard, NOUT};
 use crate::voice::{Voice, LEVER_STEP};
@@ -91,6 +93,8 @@ pub struct Engine {
     pub out_l: Vec<f32>,
     pub out_r: Vec<f32>,
     pedal: f64,
+    pedal_travel: f64,
+    pedal_exponent: f64,
     /// Master output gain.
     pub gain: f64,
     /// How much of the soundboard motion the strings feel (1 = physical).
@@ -101,6 +105,8 @@ pub struct Engine {
     pub room_amount: f64,
     /// Level of the key bed shock (1 = nominal).
     pub knock: f64,
+    pub release_noise: f64,
+    pub soft_pedal_depth: f64,
     /// Level of the longitudinal string force (1 = nominal).
     pub longitudinal: f64,
     idle: bool,
@@ -144,6 +150,11 @@ pub struct Engine {
     pub board_out: f64,
     /// Reinforcement of the soundboard's low-mid radiation (0..1).
     pub body: f64,
+    pub cabinet_amount: f64,
+    pub cabinet_bands: [f64; 3],
+    cabinet: Cabinet,
+    pub lid_amount: f64,
+    lid: Lid,
     pub brightness: f64,
     body_coefficients: [f32; 3],
     body_state: [[f32; 3]; 2],
@@ -246,11 +257,15 @@ impl Engine {
             out_l: vec![0.0; MAX_BLOCK],
             out_r: vec![0.0; MAX_BLOCK],
             pedal: 0.0,
+            pedal_travel: 0.0,
+            pedal_exponent: 1.0,
             gain: 0.013,
             sympathetic: 1.0,
             pedal_resonance: true,
             room_amount: 0.30,
             knock: 1.0,
+            release_noise: 1.0,
+            soft_pedal_depth: 1.0,
             longitudinal: 1.0,
             idle: true,
             dirty: true,
@@ -281,6 +296,11 @@ impl Engine {
             board_out: 1.0,
             body: 0.0,
             brightness: 0.0,
+            cabinet_amount: 0.0,
+            cabinet_bands: [1.0; 3],
+            cabinet: Cabinet::new(fs),
+            lid_amount: 0.0,
+            lid: Lid::new(fs),
             body_coefficients: [85.0, 740.0, 1_800.0].map(|hz| {
                 (1.0 - (-2.0 * std::f64::consts::PI * hz / fs).exp()) as f32
             }),
@@ -609,7 +629,7 @@ impl Engine {
         // (strings that were ringing along start anew with the full design;
         // what they held is far below what the hammer puts into them)
         self.apply_voicing(idx, false);
-        self.voices[idx].strike_with_pedal(v0, v_key, soft);
+        self.voices[idx].strike_with_pedal(v0, v_key, if soft { self.soft_pedal_depth } else { 0.0 });
         self.activate(idx);
         // the strike may have changed the key's lever (`SYMPATHETIC_LEVER`)
         self.dirty = true;
@@ -626,16 +646,32 @@ impl Engine {
     }
 
     pub fn note_off(&mut self, midi: usize) {
+        self.note_off_with_velocity(midi, 0.5);
+    }
+
+    /// MIDI key return speed, normalized to 0..1.
+    pub fn note_off_with_velocity(&mut self, midi: usize, velocity: f64) {
         if !(MIDI_LO..MIDI_LO + NKEYS).contains(&midi) {
             return;
         }
         let v = &mut self.voices[midi - MIDI_LO];
-        let was_held = v.held;
+        if !v.held {
+            return;
+        }
+        let velocity = if velocity.is_finite() { velocity.clamp(0.0, 1.0) } else { 0.5 };
         v.held = false;
+        v.set_release_velocity(velocity);
         v.set_damper_pedal(self.pedal);
-        if was_held && self.knock > 0.0 {
-            // key return and damper landing
-            self.add_knock(-0.3 * self.knock * KNOCK_FORCE, 0.005);
+        let has_damper = v.key.damper_t60 > 0.0;
+        if self.release_noise > 0.0 {
+            // Key return always excites the case. Felt landing contributes
+            // only on damped strings, according to damper contact pressure.
+            let contact = if has_damper { (1.0 - self.pedal).powi(2) } else { 0.0 };
+            let level = self.release_noise * KNOCK_FORCE * (0.4 + 1.2 * velocity);
+            self.add_knock(-0.09 * level, 0.003);
+            if contact > 0.0 {
+                self.add_knock(-0.15 * level * contact, 0.005);
+            }
         }
     }
 
@@ -648,7 +684,17 @@ impl Engine {
         if !position.is_finite() {
             return;
         }
-        let position = position.clamp(0.0, 1.0);
+        self.pedal_travel = position.clamp(0.0, 1.0);
+        self.update_damper_lift();
+    }
+
+    pub fn set_half_pedal_response(&mut self, position: f64) {
+        self.pedal_exponent = 2.0_f64.powf(1.0 - 2.0 * position);
+        self.update_damper_lift();
+    }
+
+    fn update_damper_lift(&mut self) {
+        let position = self.pedal_travel.powf(self.pedal_exponent);
         if position == self.pedal {
             return;
         }
@@ -682,6 +728,7 @@ impl Engine {
 
     pub fn all_off(&mut self) {
         self.pedal = 0.0;
+        self.pedal_travel = 0.0;
         for (i, v) in self.voices.iter_mut().enumerate() {
             v.keep_alive = false;
             v.held = false;
@@ -702,6 +749,8 @@ impl Engine {
         // a stale filter state here would be heard as a thump on the next note
         self.dip_s = [0.0; NOUT];
         self.body_state = [[0.0; 3]; 2];
+        self.cabinet.reset();
+        self.lid.reset();
         self.idle = true;
     }
 
@@ -890,6 +939,16 @@ impl Engine {
         let (bo, room_amount, gain) = (self.board_out as f32, self.room_amount as f32, self.gain as f32);
         let [bass, mid, bright] = self.body_coefficients;
         let brightness = (0.42 * self.brightness) as f32;
+        // Convert the modal pickup weights to the close-mic mix level.
+        let cabinet_amount = 6.0 * self.cabinet_amount as f32;
+        let cabinet_gains = self.cabinet_bands.map(|gain| gain as f32 * cabinet_amount);
+        if cabinet_amount == 0.0 {
+            self.cabinet.reset();
+        }
+        let lid_amount = self.lid_amount as f32;
+        if lid_amount == 0.0 && !self.lid.is_quiet() {
+            self.lid.reset();
+        }
         for t in 0..len {
             let mut board = [self.rad[0][t], self.rad[1][t]];
             for (signal, [low, broad, _]) in board.iter_mut().zip(&mut self.body_state) {
@@ -897,9 +956,21 @@ impl Engine {
                 *broad += mid * (*signal - *broad);
                 *signal += (0.55 * body) * (*broad - *low);
             }
-            let l = bo * board[0] + direct * self.acc.out[t][0].sum() + ml[t];
-            let r = bo * board[1] + direct * self.acc.out[t][1].sum() + mr[t];
+            let bridge = [direct * self.acc.out[t][0].sum(), direct * self.acc.out[t][1].sum()];
+            let l = bo * board[0] + bridge[0] + ml[t];
+            let r = bo * board[1] + bridge[1] + mr[t];
             let [mut l, mut r] = [l + room_amount * wl[t], r + room_amount * wr[t]];
+            if cabinet_amount > 0.0 {
+                let radiation = [bo * self.rad[0][t], bo * self.rad[1][t]];
+                let [rim_l, rim_r] = self.cabinet.step(radiation, bridge, cabinet_gains);
+                l += rim_l;
+                r += rim_r;
+            }
+            if lid_amount > 0.0 {
+                let [lid_l, lid_r] = self.lid.step([l, r]);
+                l += lid_amount * lid_l;
+                r += lid_amount * lid_r;
+            }
             for (signal, [_, _, low]) in [&mut l, &mut r].into_iter().zip(&mut self.body_state) {
                 *low += bright * (*signal - *low);
                 *signal += brightness * (*signal - *low);
@@ -924,12 +995,73 @@ impl Engine {
             }
             i += 1;
         }
-        if self.active.is_empty() && self.pending.is_empty() && self.knock_left == 0 && self.board.quiet && self.room.quiet {
+        if self.active.is_empty() && self.pending.is_empty() && self.knock_left == 0 && self.board.quiet && self.room.quiet && self.cabinet.is_quiet() && self.lid.is_quiet() {
             self.board.reset();
             self.room.reset();
             self.dip_s = [0.0; NOUT];
             self.body_state = [[0.0; 3]; 2];
-                self.idle = true;
+            self.cabinet.reset();
+            self.lid.reset();
+            self.idle = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    #[test]
+    fn fast_release_seats_felt_faster_and_drives_a_louder_key_return() {
+        let mut engine = Engine::with_unison(48_000.0, Unison::Acoustic);
+        engine.knock = 0.0;
+        let mut release = |velocity| {
+            engine.all_off();
+            engine.note_on(60, 0.5);
+            engine.note_off_with_velocity(60, velocity);
+            let voice = &engine.voices[60 - MIDI_LO];
+            let knock = engine.knock_buf.iter().map(|sample| sample.abs()).fold(0.0_f32, f32::max);
+            (voice.damper_close_coefficient, voice.damp_target, knock)
+        };
+        let (slow, slow_target, quiet) = release(0.0);
+        let (fast, fast_target, loud) = release(1.0);
+        assert!(fast > slow * 3.9);
+        assert_eq!(slow_target, fast_target);
+        assert!(loud > quiet * 3.9);
+    }
+
+    #[test]
+    fn half_pedal_response_and_release_follow_damper_contact() {
+        let mut engine = Engine::with_unison(44_100.0, Unison::Acoustic);
+        engine.knock = 0.0;
+        engine.set_pedal_position(0.5);
+        assert_eq!(engine.pedal, 0.5);
+        engine.set_half_pedal_response(0.0);
+        assert_eq!(engine.pedal, 0.25);
+        engine.set_half_pedal_response(1.0);
+        assert!((engine.pedal - 0.5_f64.sqrt()).abs() < 1e-12);
+
+        engine.set_pedal_position(1.0);
+        assert_eq!(engine.pedal, 1.0);
+        engine.note_on(60, 0.5);
+        engine.note_off(60);
+        let key_return = engine.knock_left;
+        assert_eq!(key_return, (0.003 * engine.fs) as usize);
+
+        engine.all_off();
+        engine.note_on(60, 0.5);
+        engine.note_off(60);
+        assert!(engine.knock_left > key_return);
+
+        engine.all_off();
+        engine.note_on(108, 0.5);
+        engine.note_off(108);
+        assert_eq!(engine.knock_left, key_return);
+
+        engine.all_off();
+        engine.release_noise = 0.0;
+        engine.note_on(60, 0.5);
+        engine.note_off(60);
+        assert_eq!(engine.knock_left, 0);
     }
 }

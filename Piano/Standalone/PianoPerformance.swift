@@ -29,9 +29,9 @@ struct PianoPerformance {
 
     private var soft: Bool { softPedal || !midiSoftPedals.isEmpty }
 
-    private func releaseIfUnheld(_ note: Int, send: (PianoEvent) -> Void) {
+    private func releaseIfUnheld(_ note: Int, velocity: Float = 0.5, send: (PianoEvent) -> Void) {
         if !touches.contains(note), accessibilityNotes[note] == nil, !midiKeys.contains(where: { $0.note == note }) {
-            send(.noteOff(note))
+            send(.noteOff(note, velocity: velocity))
         }
     }
 
@@ -67,9 +67,9 @@ struct PianoPerformance {
         case let .press(channel, note, velocity):
             midiKeys.insert(MIDIKey(source: source, channel: channel, note: note))
             send(.noteOn(note, velocity: Float(velocity) / 127, soft: soft))
-        case let .release(channel, note):
+        case let .release(channel, note, velocity):
             if midiKeys.remove(MIDIKey(source: source, channel: channel, note: note)) != nil {
-                releaseIfUnheld(note, send: send)
+                releaseIfUnheld(note, velocity: velocity.map { Float($0) / 127 } ?? 0.5, send: send)
             }
         case let .damper(value):
             midiDampers[source] = value

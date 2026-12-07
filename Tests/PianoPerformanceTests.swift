@@ -16,8 +16,8 @@ final class PianoPerformanceTests: XCTestCase {
         XCTAssertTrue(events.contains(.noteOn(60, velocity: 1.0 / 127, soft: false)))
 
         events.removeAll()
-        piano.receive(.release(channel: 2, note: 60), from: 20, send: { events.append($0) })
-        XCTAssertEqual(events, [.noteOff(60)])
+        piano.receive(.release(channel: 2, note: 60, velocity: 32), from: 20, send: { events.append($0) })
+        XCTAssertEqual(events, [.noteOff(60, velocity: 32.0 / 127)])
         XCTAssertTrue(piano.pressed.isEmpty)
     }
 

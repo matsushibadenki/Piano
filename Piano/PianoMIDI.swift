@@ -3,7 +3,7 @@ import CoreMIDI
 /// MIDI 1.0 messages used by the standalone input and the Audio Unit.
 enum PianoMIDI: Sendable {
     case press(channel: Int, note: Int, velocity: Int)
-    case release(channel: Int, note: Int)
+    case release(channel: Int, note: Int, velocity: Int? = nil)
     case damper(Int)
     case soft(Bool)
     case panic
@@ -21,6 +21,7 @@ enum PianoMIDI: Sendable {
     }
 
     init?(status: UInt8, first: UInt8, second: UInt8) {
+        guard first < 128, second < 128 else { return nil }
         let channel = Int(status & 0x0F)
         let note = Int(first)
         switch status & 0xF0 {
@@ -31,7 +32,7 @@ enum PianoMIDI: Sendable {
                 return
             }
             guard (21...108).contains(note) else { return nil }
-            self = .release(channel: channel, note: note)
+            self = .release(channel: channel, note: note, velocity: status & 0xF0 == 0x80 ? Int(second) : nil)
         case 0xB0:
             switch first {
             case 64: self = .damper(Int(second))

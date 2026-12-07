@@ -129,6 +129,7 @@ pub struct Bank {
     dg: K,
     dg_tgt: K,
     dg_coef: K,
+    damper_close_coef: K,
     decay: K,
     decay_target: K,
     z: K,
@@ -256,9 +257,7 @@ impl Bank {
             loss_p: zero,
             loss_s: zero,
             damper_low: zero,
-            damper_low_coefficient: F4::splat(
-                (1.0 - (-2.0 * std::f64::consts::PI * 1_350.0 / fs).exp()) as f32,
-            ),
+            damper_low_coefficient: F4::zero(),
             eta: zero,
             frac_s: zero,
             w: zero,
@@ -266,6 +265,7 @@ impl Bank {
             dg: F4::splat(1.0),
             dg_tgt: F4::splat(1.0),
             dg_coef: F4::splat((1.0 - (-1.0 / (0.004 * fs)).exp()) as f32),
+            damper_close_coef: F4::zero(),
             decay: F4::splat(1.0),
             decay_target: F4::splat(1.0),
             z: F4::zero(),
@@ -328,6 +328,7 @@ impl Bank {
         }
         self.z.set(k, v.z as f32);
         self.hp_c.set(k, v.direct_hp_c as f32);
+        self.damper_low_coefficient.set(k, v.damper_low_coefficient);
         self.sync(k, v);
         self.clear_key(k);
         // section counts and look-ahead of the bank as a whole
@@ -342,6 +343,11 @@ impl Bank {
     #[inline]
     pub fn sync(&mut self, k: usize, v: &Voice) {
         self.dg_tgt.set(k, v.damp_target as f32);
+        self.damper_close_coef.set(k, if v.damp_target as f32 >= self.dg.get(k) {
+            self.dg_coef.get(k)
+        } else {
+            v.damper_close_coefficient
+        });
         self.decay_target.set(k, v.decay_gain as f32);
         self.lp_c.set(k, v.direct_low_pass() as f32);
         self.gl.set(k, (v.pan[0] * v.direct_g) as f32);
@@ -505,7 +511,7 @@ impl Bank {
                 }
             }
             // loss, tuning, reflection at the bridge end, damper
-            self.dg += (self.dg_tgt - self.dg) * self.dg_coef;
+            self.dg += (self.dg_tgt - self.dg) * self.damper_close_coef;
             self.decay += (self.decay_target - self.decay) * self.dg_coef;
             // Felt contact takes more energy from the upper partials.
             // Blend with a low-pass wave inside the loop, using the same

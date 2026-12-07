@@ -15,8 +15,8 @@ final class PianoModel {
         piano_f1_note_on(handle, UInt32(note), velocity, soft)
     }
 
-    func noteOff(_ note: Int) {
-        piano_f1_note_off(handle, UInt32(note))
+    func noteOff(_ note: Int, velocity: Float) {
+        piano_f1_note_off_with_velocity(handle, UInt32(note), velocity)
     }
 
     func sustain(_ value: Float) {
