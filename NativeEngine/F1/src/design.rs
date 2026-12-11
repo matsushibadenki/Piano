@@ -354,7 +354,15 @@ impl Unison {
             key.damper_t60 = 0.0;
         }
         if matches!(self, Self::Acoustic) {
-            key.damper_shape = (key.damper_t60 > 0.0).then(|| crate::damper::Shape::for_note(midi));
+            if key.damper_t60 > 0.0 {
+                key.damper_shape = Some(crate::damper::Shape::for_note(midi));
+                // Fit the seated felt to the early decay of the recorded
+                // Steinway C. Low wound strings take longer to come to rest.
+                key.damper_t60 *= interp(midi as f64, &[
+                    (24.0, 2.35), (33.0, 1.36), (43.0, 1.36), (55.0, 1.08),
+                    (62.0, 1.68), (69.0, 1.29), (74.0, 2.05), (84.0, 2.30),
+                ], false);
+            }
             apply_acoustic_wire(&mut key);
             key.front_support = if midi < 72 { FrontSupport::Agraffe } else { FrontSupport::Capo };
             let seed = midi as u32 * 32;

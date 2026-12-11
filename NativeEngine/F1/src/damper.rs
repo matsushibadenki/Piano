@@ -95,6 +95,9 @@ impl FeltBank {
         // string excursion. It is a proxy for displacement at the damper.
         let pole = (-0.34 * phase).exp();
         self.integration_pole.set(lane, pole as f32);
+        // The bridge velocity of the deepest wound strings understates their
+        // motion under the wedge. Scale that projection into the felt.
+        let bass_projection = 1.25 + 1.80 * ((43.0 - key.midi as f64) / 22.0).clamp(0.0, 1.0);
         for s in 0..key.n_wg {
             let reverse = match shape {
                 Shape::Wedge => 0.78,
@@ -106,7 +109,7 @@ impl FeltBank {
             // The two polarizations of a single string share one clearance.
             self.stagger[s].set(lane, offset * s.min(key.n_struck - 1) as f32);
             let projection = if s >= key.n_struck { 0.45 } else { 1.0 };
-            self.integration_step[s].set(lane, (phase * pole.sqrt() * projection) as f32);
+            self.integration_step[s].set(lane, (phase * pole.sqrt() * projection * bass_projection) as f32);
         }
     }
 
@@ -133,12 +136,14 @@ impl FeltBank {
         let overlap = (one - lift * self.seating).max(F4::zero());
         let pressure = overlap * overlap * (F4::splat(3.0) - F4::splat(2.0) * overlap);
         let seated = self.seated_loss * pressure;
-        // When the felt is no longer seated, only excursions large enough to
-        // reach the gap can lose energy. Full lift removes this path.
+        // The compliant edge still clips large excursions partway through
+        // the travel. Clearance opens faster near the end of contact,
+        // and full lift removes contact even on a very strong strike.
+        let above_seat = (lift - F4::splat(0.58)).max(F4::zero());
         Contact {
             seated: seated + self.reference * (one - lift),
-            grazing: (self.seated_loss - seated) * (one - lift),
-            clearance: lift * (F4::splat(0.10) + F4::splat(0.31) * lift),
+            grazing: (self.seated_loss - seated) * (one - lift * lift),
+            clearance: lift * (F4::splat(0.10) + lift * (F4::splat(0.31) + F4::splat(2.0) * above_seat)),
         }
     }
 
@@ -150,7 +155,9 @@ impl FeltBank {
         let compression = ((reach - contact.clearance - self.stagger[string]) * self.softness)
             .max(F4::zero())
             .min(F4::splat(1.0));
-        contact.seated + contact.grazing * compression * compression
+        // Light contact dissipates energy as soon as the string reaches the
+        // felt. Deeper compression adds loss as more fibres engage.
+        contact.seated + contact.grazing * compression * F4::splat(0.5) * (F4::splat(1.0) + compression)
     }
 }
 
@@ -214,7 +221,7 @@ mod tests {
         let contact_loss = check(&mut felt, 0, 0.26);
         assert!(contact_loss > 0.0);
         assert!(check(&mut felt, 2, 0.26) < contact_loss);
-        assert!(check(&mut felt, 0, 1.0) <= 0.043);
+        assert!(check(&mut felt, 0, 1.0) <= 0.12 * (1.0 - 0.65 * 0.65) + f32::EPSILON);
 
         let open = felt.contact(F4::splat(1.0));
         assert_eq!(felt.loss(0, F4::splat(1.0), open).get(0), 0.0);

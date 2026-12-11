@@ -150,7 +150,9 @@ The high register is voiced for a stronger tonal core, with longer string afters
 
 The acoustic profile varies hammer stiffness, strike position, and loss slightly from key to key. Felt loading and unloading use different viscosity, and strong strikes temporarily shorten the fractional tuning delay in proportion to string energy. Agraffes and the treble capo bar use different string-end reflections. Each key has a front and rear duplex resonance based on its scale, with the damped low segments suppressed. The rear segment also returns a small force through the bridge. The transition, segment lengths and losses describe a nominal concert grand scale. **Pedal noise** controls the damper and soft-pedal mechanism sounds.
 
-The damper model uses wedge felt in the bass and tenor, hybrid felt through the transition, and flat felt on the higher damped keys. As the pedal lifts, continuous contact gives way to intermittent contact on strings whose motion reaches the felt. Strong notes can therefore lose more energy immediately after release and settle into a freer tail as their excursion falls. Small differences in clearance spread contact across the strings of a unison. The geometry and clearances use a nominal grand piano layout. [Part-pedaling measurements by Lehtonen et al.](https://pubmed.ncbi.nlm.nih.gov/19640015/)
+The damper model uses wedge felt in the bass and tenor, hybrid felt through the transition, and flat felt on the higher damped keys. Seated felt loss varies by register, letting the lowest wound strings settle more gradually. Partway through the pedal travel, the felt takes more energy from the largest excursions. Contact drops away naturally as individual strings fall below their clearances, leaving a quieter tail. [Part-pedaling measurements by Lehtonen et al.](https://pubmed.ncbi.nlm.nih.gov/19640015/)
+
+Release calibration compares the post-contact level relative to the held note, with modeled room reverb and release noises disabled. The references are mezzo-forte Steinway Model C examples with the pedal up, partly depressed, and fully depressed, plus separate pedal-up examples through C6. Contact timing is estimated from the recorded audio. Partial pedal travel on a MIDI controller is relative to its calibration, while the study used a mechanical damper-height adjustment. [Part-pedaling recordings](https://research.spa.aalto.fi/publications/papers/jasael-part-pedaling/) · [Upper-register recordings](https://research.spa.aalto.fi/publications/papers/jasa-piano-pedal/)
 
 When the damper or sostenuto pedal returns, each freed damper settles at a rate set by its felt shape. Friction is generated while the felt moves into contact with a vibrating string and is panned across the soundboard by register. It works with switch pedals and continuous pedal travel. Held keys, dampers still held by sostenuto, and the undamped treble contribute no landing friction. **Key release noise** controls this string-contact sound as well as the key-return sound.
 
@@ -169,6 +171,7 @@ Una corda shifts each string's contact toward less compacted felt, varying its s
 - 🟢 [Done] Persistent A/B comparison of standalone tone settings and per-key levels
 - 🟢 [Done] Named tone preset files with import and export on Mac, iPhone and iPad
 - 🟢 [Done] Adjustable key action, damper landing, and pedal response
+- 🟢 [Done] Reference-guided note release and half-pedal decay
 - 🟢 [Done] Register-specific damper felt with motion-dependent half-pedal contact
 - 🟢 [Done] Damper rail settling and string-driven friction on pedal release
 - 🟢 [Done] Progressive una corda shift with per-string hammer contact

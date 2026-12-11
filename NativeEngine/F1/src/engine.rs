@@ -1603,6 +1603,32 @@ mod action_tests {
     }
 
     #[test]
+    fn half_pedal_leaves_a_tonal_tail_after_key_release() {
+        let mut piano = Engine::with_unison(48_000.0, Unison::Acoustic);
+        piano.room_amount = 0.0;
+        piano.knock = 0.0;
+        piano.release_noise = 0.0;
+        piano.pedal_noise = 0.0;
+        for note in [24, 55, 84] {
+            let [closed, partial, open] = [0.0, 0.5, 1.0].map(|pedal| {
+                piano.all_off();
+                piano.set_pedal_position(pedal);
+                piano.note_on(note, 0.6);
+                for _ in 0..8 {
+                    piano.process(4_096);
+                }
+                piano.note_off(note);
+                for _ in 0..5 {
+                    piano.process(4_096);
+                }
+                piano.process(4_096);
+                piano.out_l[..4_096].iter().map(|sample| sample * sample).sum::<f32>()
+            });
+            assert!(closed < partial && partial < open, "note {note}: {closed}, {partial}, {open}");
+        }
+    }
+
+    #[test]
     fn half_pedal_response_and_release_follow_damper_contact() {
         let mut engine = Engine::with_unison(44_100.0, Unison::Acoustic);
         engine.knock = 0.0;
