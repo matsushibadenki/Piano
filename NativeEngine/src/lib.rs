@@ -1,7 +1,8 @@
 mod low_pass;
 
 use low_pass::LowPass;
-use piano_engine::{design::Unison, engine::Engine};
+use piano_engine::concert::ConcertGrand;
+use piano_engine::{design::{Temperament, Unison, A4_MIN, A4_MAX}, engine::Engine};
 use std::ptr;
 
 // Stable AU parameter addresses, shared with Swift's PianoParameter.
@@ -35,12 +36,20 @@ mod address {
     pub const MAX_VELOCITY: usize = 28;
     pub const ROOM_DECAY: usize = 29;
     pub const AUDIENCE: usize = 30;
+    pub const CONCERT_GRAND: usize = 34;
+    pub const STRING_DETUNE: usize = 35;
+    pub const WARMTH: usize = 36;
+    pub const REFERENCE_PITCH: usize = 37;
+    pub const STRETCH: usize = 38;
+    pub const TEMPERAMENT: usize = 39;
+    pub const ATTACK_GRAIN: usize = 40;
     pub const EQ: [usize; 3] = [31, 32, 33];
 }
 
 const BASE_GAIN: f64 = 0.013_f32 as f64;
 const BASE_HARDNESS: f64 = 0.45_f32 as f64;
-const DEFAULT_TARGETS: [f64; 34] = [
+const PARAMETER_COUNT: usize = address::ATTACK_GRAIN + 1;
+const DEFAULT_TARGETS: [f64; PARAMETER_COUNT] = [
     0.30_f32 as f64,
     0.45_f32 as f64,
     0.5,
@@ -66,12 +75,15 @@ const DEFAULT_TARGETS: [f64; 34] = [
     0.25_f32 as f64,
     0.5, 0.0, 1.0, 0.5,
     0.0, 1.0, 0.25, 0.0, 0.5, 0.5, 0.5,
+    0.0, 0.0, 0.35_f32 as f64,
+    0.5, 0.5, 0.0,
+    0.40_f32 as f64,
 ];
 
 pub struct PianoF1 {
     engine: Engine,
     low_pass: LowPass,
-    targets: [f64; 34],
+    targets: [f64; PARAMETER_COUNT],
     eq_targets: [f64; 3],
     control_step: f64,
 }
@@ -86,6 +98,8 @@ pub extern "C" fn piano_f1_create(sample_rate: f64) -> *mut PianoF1 {
     engine.knock = 0.8_f32 as f64;
     engine.release_noise = 0.8;
     engine.body = DEFAULT_TARGETS[address::BODY];
+    engine.set_warmth(DEFAULT_TARGETS[address::WARMTH]);
+    engine.set_attack_grain(DEFAULT_TARGETS[address::ATTACK_GRAIN]);
     engine.lid_amount = DEFAULT_TARGETS[address::LID_REFLECTION];
     engine.lid_opening = DEFAULT_TARGETS[address::LID_OPENING];
     engine.cabinet_amount = DEFAULT_TARGETS[address::CABINET];
@@ -184,6 +198,16 @@ pub unsafe extern "C" fn piano_f1_set_parameter(piano: *mut PianoF1, address: u3
             (piano.targets[address::INHARMONICITY] * 2.0).round() as usize,
             (piano.targets[address::UNISON] * 2.0).round() as usize,
         ),
+        address::STRING_DETUNE => piano.engine.set_string_detune(value),
+        address::WARMTH => piano.engine.set_warmth(value),
+        address::ATTACK_GRAIN => piano.engine.set_attack_grain(value),
+        address::REFERENCE_PITCH | address::STRETCH | address::TEMPERAMENT => {
+            let a4 = A4_MIN + (A4_MAX - A4_MIN) * piano.targets[address::REFERENCE_PITCH];
+            let stretch = 2.0 * piano.targets[address::STRETCH];
+            let temperament = [Temperament::Equal, Temperament::JustC, Temperament::PythagoreanC]
+                [(2.0 * piano.targets[address::TEMPERAMENT]).round() as usize];
+            piano.engine.set_tuning(a4, stretch, temperament);
+        }
         address::FILTER_CUTOFF => piano.low_pass.set_cutoff(value),
         address::FILTER_SLOPE => piano.low_pass.set_four_pole(value >= 0.5),
         address::ACTION_NOISE => piano.engine.knock = 2.0 * (0.8_f32 as f64) * value,
@@ -195,6 +219,10 @@ pub unsafe extern "C" fn piano_f1_set_parameter(piano: *mut PianoF1, address: u3
         address::ROOM_DECAY => piano.engine.set_room_decay(0.25 + 3.0 * value),
         index if address::EQ.contains(&index) => {
             piano.eq_targets[index - address::EQ[0]] = 10.0_f64.powf((value - 0.5) * 12.0 / 20.0);
+        }
+        address::CONCERT_GRAND => {
+            piano.engine.set_concert_grand([ConcertGrand::F1, ConcertGrand::Cfx, ConcertGrand::ModelD, ConcertGrand::D282]
+                [(3.0 * value).round() as usize]);
         }
         address::TOUCH_CURVE => piano.engine.touch_exponent = 2.0_f64.powf(1.0 - 2.0 * value),
         address::PEDAL_START | address::PEDAL_FULL => piano.engine.set_pedal_range(

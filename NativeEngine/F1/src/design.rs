@@ -1,28 +1,97 @@
 //! Per-key physical parameters and filter design.
 //!
-//! Everything here runs once at start-up; nothing in this module is called from
-//! the audio loop.
+//! The string filters are designed at startup. Live tuning changes the loop
+//! delay while retaining those filters.
 
 use std::f64::consts::PI;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Reference pitch of A4 [Hz] the keys are tuned to (bits of an f64).
-static A4_HZ: AtomicU64 = AtomicU64::new(0x407B_8000_0000_0000); // 440.0
+pub const A4_MIN: f64 = 415.0;
+pub const A4_DEFAULT: f64 = 440.0;
+pub const A4_MAX: f64 = 465.0;
 
-/// Range of the reference pitch [Hz]; the tables of the model were measured
-/// at 440 Hz and are used as they are within it.
-pub const A4_MIN: f64 = 400.0;
-pub const A4_MAX: f64 = 480.0;
-
-pub fn reference_pitch() -> f64 {
-    f64::from_bits(A4_HZ.load(Ordering::Relaxed))
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Temperament {
+    Equal,
+    JustC,
+    PythagoreanC,
 }
 
-/// Applies to every `key_params` call from now on (see
-/// `Engine::set_reference_pitch` for an engine that is already built).
-pub fn set_reference_pitch(hz: f64) {
-    if hz.is_finite() {
-        A4_HZ.store(hz.clamp(A4_MIN, A4_MAX).to_bits(), Ordering::Relaxed);
+impl Temperament {
+    fn relative_to_equal(self, midi: usize) -> f64 {
+        // Chromatic ratios from C. Normalize to the same A in every scale.
+        const JUST: [f64; 12] = [
+            1.0, 16.0 / 15.0, 9.0 / 8.0, 6.0 / 5.0, 5.0 / 4.0, 4.0 / 3.0,
+            45.0 / 32.0, 3.0 / 2.0, 8.0 / 5.0, 5.0 / 3.0, 16.0 / 9.0, 15.0 / 8.0,
+        ];
+        const PYTHAGOREAN: [f64; 12] = [
+            1.0, 2187.0 / 2048.0, 9.0 / 8.0, 32.0 / 27.0, 81.0 / 64.0, 4.0 / 3.0,
+            729.0 / 512.0, 3.0 / 2.0, 128.0 / 81.0, 27.0 / 16.0, 16.0 / 9.0, 243.0 / 128.0,
+        ];
+        let scale = match self {
+            Self::Equal => return 1.0,
+            Self::JustC => JUST,
+            Self::PythagoreanC => PYTHAGOREAN,
+        };
+        let pitch_class = midi % 12;
+        scale[pitch_class] / scale[9] * 2f64.powf((9.0 - pitch_class as f64) / 12.0)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Tuning {
+    pub(crate) a4: f64,
+    pub(crate) stretch: f64,
+    pub(crate) temperament: Temperament,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self { a4: A4_DEFAULT, stretch: 1.0, temperament: Temperament::Equal }
+    }
+}
+
+impl Tuning {
+    /// Frequency multiplier relative to the nominal string design.
+    pub(crate) fn ratio(self, midi: usize) -> f64 {
+        self.a4 / A4_DEFAULT
+            * self.temperament.relative_to_equal(midi)
+            * 2f64.powf((self.stretch - 1.0) * stretch_cents(midi) / 1200.0)
+    }
+}
+
+#[cfg(test)]
+mod tuning_tests {
+    use super::*;
+
+    fn pitch(tuning: Tuning, midi: usize) -> f64 {
+        key_params(midi).f1 * tuning.ratio(midi)
+    }
+
+    #[test]
+    fn a4_stays_fixed_across_scales_and_stretch_settings() {
+        for temperament in [Temperament::Equal, Temperament::JustC, Temperament::PythagoreanC] {
+            for stretch in [0.0, 1.0, 2.0] {
+                let tuning = Tuning { a4: 442.0, stretch, temperament };
+                assert!((pitch(tuning, 69) - 442.0).abs() < 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn zero_stretch_gives_the_selected_intervals_and_full_stretch_widens_the_scale() {
+        for (temperament, major_third) in [
+            (Temperament::Equal, 2f64.powf(4.0 / 12.0)),
+            (Temperament::JustC, 5.0 / 4.0),
+            (Temperament::PythagoreanC, 81.0 / 64.0),
+        ] {
+            let tuning = Tuning { stretch: 0.0, temperament, ..Tuning::default() };
+            let c4 = pitch(tuning, 60);
+            assert!((pitch(tuning, 64) / c4 - major_third).abs() < 1e-10);
+            assert!((pitch(tuning, 72) / c4 - 2.0).abs() < 1e-10);
+            let wide = Tuning { stretch: 2.0, ..tuning };
+            assert!(pitch(wide, MIDI_LO) < pitch(tuning, MIDI_LO));
+            assert!(pitch(wide, MIDI_LO + NKEYS - 1) > pitch(tuning, MIDI_LO + NKEYS - 1));
+        }
     }
 }
 
@@ -134,8 +203,13 @@ pub fn direct_share(midi: usize) -> f64 {
 pub struct KeyParams {
     pub midi: usize,
     pub treble_weight: f64,
+    /// Pickup of differential motion at the outer pins of a string group.
+    pub rocking_pickup: f64,
+    /// Share of the linear density carried by the copper wrap in the acoustic scale.
+    pub winding_mass_share: f64,
     /// Frequency of the first partial (includes stretch tuning) [Hz].
     pub f1: f64,
+    pub(crate) front_support: FrontSupport,
     /// Inharmonicity coefficient B: f_n = n f0 sqrt(1 + B n^2).
     pub b_inh: f64,
     /// Number of waveguides (strings, or string + 2nd polarisation for mono-strung keys).
@@ -167,6 +241,7 @@ pub struct KeyParams {
     pub b3: f64,
     /// T60 once the damper rests on the strings [s]; 0 = key has no damper.
     pub damper_t60: f64,
+    pub(crate) damper_shape: Option<crate::damper::Shape>,
     /// Position along the bridge, 0 (bass) .. 1 (treble).
     pub bridge_pos: f64,
     /// Relative deviation of each waveguide's inharmonicity coefficient
@@ -178,6 +253,84 @@ pub struct KeyParams {
     pub ea: f64,
     /// Frequency of the first longitudinal mode [Hz].
     pub f_long: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FrontSupport {
+    Rigid,
+    Agraffe,
+    Capo,
+}
+
+impl FrontSupport {
+    /// A broadband reflection with a small compliant, lossy component.
+    pub(crate) fn reflection(self, fs: f64, fundamental: f64) -> EndReflection {
+        let (mix, cutoff) = match self {
+            Self::Rigid => (0.0, 4_000.0),
+            Self::Agraffe => (0.014, 2_800.0),
+            // The short strings encounter the termination once per cycle.
+            // Limit per-pass loss so their fundamentals retain a long tail.
+            Self::Capo => (0.0025 * (900.0 / fundamental).clamp(0.22, 1.0), 5_200.0),
+        };
+        EndReflection { mix, pole: (-2.0 * PI * cutoff / fs).exp() }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct EndReflection {
+    pub(crate) mix: f64,
+    pub(crate) pole: f64,
+}
+
+impl EndReflection {
+    pub(crate) fn phase(self, omega: f64) -> f64 {
+        let zero = (1.0 - self.mix) * self.pole / (1.0 - self.mix * self.pole);
+        loss_phase(self.pole, omega) - loss_phase(zero, omega)
+    }
+}
+
+/// Nominal wire gauges for this grand scale, in millimetres. Only the
+/// steel core bears longitudinal tension; the helical wrap adds mass.
+fn apply_acoustic_wire(key: &mut KeyParams) {
+    const STEEL_DENSITY: f64 = 7850.0;
+    const COPPER_DENSITY: f64 = 8960.0;
+    const STEEL_MODULUS: f64 = 2.0e11;
+    let note = key.midi as f64;
+    let core_mm = interp(note, &[
+        (21.0, 1.80), (27.0, 1.42), (33.0, 1.08), (36.0, 0.98),
+        (44.0, 1.02), (46.0, 1.28), (60.0, 1.03), (72.0, 0.99),
+        (84.0, 0.96), (96.0, 0.92), (108.0, 0.82),
+    ], true);
+    let wrap_mm = interp(note, &[
+        (21.0, 1.08), (27.0, 0.64), (33.0, 0.38), (36.0, 0.27),
+        (44.0, 0.15), (46.0, 0.0),
+    ], false);
+    let core_radius = 0.0005 * core_mm;
+    let area = PI * core_radius.powi(2);
+    let outer_radius = core_radius + 0.001 * wrap_mm;
+    let copper = 0.84 * COPPER_DENSITY * PI * (outer_radius.powi(2) - core_radius.powi(2));
+    let density = STEEL_DENSITY * area + copper;
+    let speed = 2.0 * key.length * key.f1;
+    let tension = density * speed * speed;
+    key.winding_mass_share = copper / density;
+    // Model extra flexural loss at the contact between the winding and core.
+    // Scale the frequency-dependent term, leaving the broadband decay fit in place.
+    key.b3 *= 1.0 + 0.60 * key.winding_mass_share;
+    key.z = density * speed;
+    key.ea = STEEL_MODULUS * area;
+    key.f_long = (key.ea / density).sqrt() / (2.0 * key.length);
+    // Retain the measured end-support contribution to dispersion. The
+    // free-span estimate uses the bending inertia of the steel core.
+    let wire_b = PI.powi(2) * key.ea * core_radius.powi(2) / (4.0 * tension * key.length.powi(2));
+    key.b_inh *= (wire_b / key.b_inh).powf(0.30);
+}
+
+/// Voicing of the flexural losses for the concert scale, before the
+/// additional loss from the winding.
+pub(crate) fn acoustic_flexural_loss(midi: usize) -> f64 {
+    interp(midi as f64, &[
+        (21.0, 1.18), (48.0, 1.32), (72.0, 1.30), (96.0, 1.15), (108.0, 1.08),
+    ], false)
 }
 
 /// Per-instrument variation of the multi-string unison.
@@ -201,6 +354,9 @@ impl Unison {
             key.damper_t60 = 0.0;
         }
         if matches!(self, Self::Acoustic) {
+            key.damper_shape = (key.damper_t60 > 0.0).then(|| crate::damper::Shape::for_note(midi));
+            apply_acoustic_wire(&mut key);
+            key.front_support = if midi < 72 { FrontSupport::Agraffe } else { FrontSupport::Capo };
             let seed = midi as u32 * 32;
             key.hammer_k *= 0.97 + 0.06 * hash01(seed + 1);
             key.strike_ratio *= 0.987 + 0.026 * hash01(seed + 2);
@@ -209,22 +365,47 @@ impl Unison {
             key.rate_after *= loss;
             key.treble_weight = interp(midi as f64,
                 &[(77.0, 0.0), (84.0, 0.55), (91.0, 1.0), (102.0, 0.95), (108.0, 0.8)], false);
+            // A shorter felt contact avoids cancelling the speaking fundamental
+            // on very short strings. Keep a range of contact times with velocity.
+            let head_relief = interp(midi as f64, &[(77.0, 0.0), (90.0, 0.10), (96.0, 0.12), (101.0, 0.22)], false);
+            let head_mass = interp(midi as f64, &[
+                (21.0, 1.10), (48.0, 1.18), (72.0, 1.16), (84.0, 1.12), (96.0, 1.08), (108.0, 1.0),
+            ], false);
+            key.hammer_mass *= (1.0 - head_relief) * head_mass;
+            key.hammer_k *= 1.0 + 0.48 * key.winding_mass_share;
+            // Preserve the prompt transfer to the bridge. Give low partials
+            // a longer aftersound while raising the loss from wire flexure.
+            let prompt_loss = key.rate_prompt - key.rate_after;
+            key.rate_after *= interp(midi as f64, &[
+                (21.0, 0.90), (48.0, 0.82), (84.0, 0.78), (108.0, 0.85),
+            ], false);
+            key.rate_prompt = key.rate_after + prompt_loss;
+            key.b3 *= acoustic_flexural_loss(midi);
         }
         if matches!(self, Self::Acoustic) && key.n_struck > 1 {
             let strings = key.n_struck;
+            key.rocking_pickup = interp(midi as f64, &[(33.0, 0.045), (45.0, 0.075),
+                (72.0, 0.12), (91.0, 0.27), (108.0, 0.21)], false);
             // Minute differences in string height spread out contact with
             // the felt, especially on a slow strike. Keep the offsets fixed
             // per key so repeated performances stay deterministic.
-            let clearance = interp(midi as f64, &[(33.0, 24e-6), (60.0, 30e-6), (108.0, 15e-6)], false);
+            let clearance = interp(midi as f64, &[(33.0, 24e-6), (60.0, 30e-6), (78.0, 24e-6), (96.0, 10e-6), (108.0, 8e-6)], false);
             for i in 1..strings {
                 let variation = 0.85 + 0.30 * hash01(midi as u32 * 16 + i as u32);
                 key.contact_gaps[i] = clearance * variation * i as f64 / (strings - 1) as f64;
             }
             let detune = &mut key.detune[..strings];
             let center = detune.iter().sum::<f64>() / strings as f64;
-            // Keep the pitch center while letting some keys cross from
-            // coupled double decay toward slow beats.
-            let spread = 1.4 + 0.2 * hash01(midi as u32 * 16 + 7);
+            // Voice the outer strings by their free-running beat rate. The bridge
+            // can partly lock the fundamental, while higher partials still beat.
+            // Limit the width in cents on the long wound bichords.
+            let beat_hz = interp(midi as f64, &[(33.0, 0.20), (45.0, 0.36),
+                (60.0, 0.60), (72.0, 0.82), (84.0, 1.05), (108.0, 1.70)], false)
+                * (0.9 + 0.2 * hash01(midi as u32 * 16 + 7));
+            let span = detune.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                - detune.iter().copied().fold(f64::INFINITY, f64::min);
+            let spread = (1200.0 * (beat_hz / key.f1).ln_1p() / std::f64::consts::LN_2)
+                .min(5.5) / span;
             for cents in detune {
                 *cents = center + (*cents - center) * spread;
             }
@@ -244,13 +425,18 @@ impl Unison {
     }
 }
 
-pub fn key_params(midi: usize) -> KeyParams {
-    let m = midi as f64;
+fn stretch_cents(m: usize) -> f64 {
+    let m = m as f64;
     // Railsback-like stretch (cents): a cubic, plus the deviation from it
     // measured on the reference instrument (flatter bass, sharper treble).
-    let stretch = 2.5e-4 * (m - 66.0).powi(3)
-        + interp(m, &[(21.0, -5.0), (48.0, -5.0), (54.0, -2.5), (60.0, 0.0), (69.0, 0.0), (75.0, 2.0), (81.0, 3.0), (90.0, 2.0), (108.0, 0.0)], false);
-    let f1 = reference_pitch() * 2f64.powf((m - 69.0) / 12.0 + stretch / 1200.0);
+    // Subtract the cubic's value at MIDI 69 to anchor A4 at every strength.
+    2.5e-4 * ((m - 66.0).powi(3) - 27.0)
+        + interp(m, &[(21.0, -5.0), (48.0, -5.0), (54.0, -2.5), (60.0, 0.0), (69.0, 0.0), (75.0, 2.0), (81.0, 3.0), (90.0, 2.0), (108.0, 0.0)], false)
+}
+
+pub fn key_params(midi: usize) -> KeyParams {
+    let m = midi as f64;
+    let f1 = A4_DEFAULT * 2f64.powf((m - 69.0) / 12.0 + stretch_cents(midi) / 1200.0);
 
     // Wound bass strings + plain steel strings, fitted to the partials of
     // the reference instrument (1.0e-4 at C2, 2.6e-4 at C4, 1.6e-3 at A5).
@@ -349,7 +535,10 @@ pub fn key_params(midi: usize) -> KeyParams {
     KeyParams {
         midi,
         treble_weight: 0.0,
+        rocking_pickup: 0.0,
+        winding_mass_share: 0.0,
         f1,
+        front_support: FrontSupport::Rigid,
         b_inh,
         n_wg,
         n_struck,
@@ -367,6 +556,7 @@ pub fn key_params(midi: usize) -> KeyParams {
         rate_after,
         b3,
         damper_t60,
+        damper_shape: None,
         bridge_pos: (m - 21.0) / 87.0,
         b_var: [0.0, 0.012 + 0.03 * hash01(seed + 7), -0.012 - 0.03 * hash01(seed + 8)],
         length,
@@ -410,12 +600,13 @@ pub fn loss_phase(p: f64, w: f64) -> f64 {
     (p * w.sin()).atan2(1.0 - p * w.cos())
 }
 
-/// One-pole loss filter matching sigma(f) = b1 + b3 (2 pi f)^2 per round trip.
+/// One-pole loss filter matching the low-frequency expansion of
+/// sigma(f) = b1 + b3 (2 pi f)^2 per round trip.
 /// Returns (g, p).
 pub fn design_loss(fs: f64, f1: f64, b1: f64, b3: f64) -> (f64, f64) {
     let g = (-b1 / f1).exp();
     let q = b3 * fs * fs / f1;
-    let p = if q < 1e-9 { 0.0 } else { ((4.0 * q + 1.0) - (8.0 * q + 1.0).sqrt()) / (4.0 * q) };
+    let p = 4.0 * q / (4.0 * q + 1.0 + (8.0 * q + 1.0).sqrt());
     (g, p.clamp(0.0, 0.95))
 }
 
@@ -472,49 +663,90 @@ pub fn partial_freq(f1: f64, b: f64, n: usize) -> f64 {
 /// Solve the tuning for a given dispersion filter. Returns None if the loop
 /// is too short to host the filters.
 pub fn tune_loop(fs: f64, f1: f64, loss_p: f64, disp: &Dispersion, strike_ratio: f64) -> Option<LoopDesign> {
+    tune_supported_loop(fs, f1, loss_p, disp, strike_ratio, FrontSupport::Rigid.reflection(fs, f1))
+}
+
+pub(crate) fn tune_supported_loop(fs: f64, f1: f64, loss_p: f64, disp: &Dispersion,
+    strike_ratio: f64, front: EndReflection) -> Option<LoopDesign> {
     let w1 = 2.0 * PI * f1 / fs;
-    let d1 = (2.0 * PI - disp.phase(w1) - loss_phase(loss_p, w1)) / w1;
+    let d1 = (2.0 * PI - disp.phase(w1) - loss_phase(loss_p, w1) - front.phase(w1)) / w1;
     let d_int = (d1 - 0.5).floor();
-    let d = d1 - d_int;
     if d_int < 2.0 {
         return None;
     }
-    let t = (w1 * (1.0 - d) / 2.0).tan();
-    let eta = t / (w1.sin() - t * w1.cos());
+    let eta = fractional_tuning(d1 - d_int, w1);
     let d_int = d_int as usize;
     let nl = ((strike_ratio * fs / f1).round() as usize).clamp(1, d_int - 1);
     Some(LoopDesign { nl, nr: d_int - nl, eta })
 }
 
+pub(crate) fn fractional_tuning(delay: f64, omega: f64) -> f64 {
+    let t = (omega * (1.0 - delay) / 2.0).tan();
+    t / (omega.sin() - t * omega.cos())
+}
+
 /// Partial frequency errors [cents] of a loop design for partials 2..=k.
 pub fn partial_errors(fs: f64, f1: f64, b: f64, loss_p: f64, disp: &Dispersion, k: usize) -> Option<Vec<f64>> {
-    let des = tune_loop(fs, f1, loss_p, disp, 0.12)?;
-    let d_int = (des.nl + des.nr) as f64;
-    let mut out = Vec::with_capacity(k);
-    for n in 2..=k {
-        let w = 2.0 * PI * partial_freq(f1, b, n) / fs;
-        let phi = w * d_int + ap_phase(des.eta, w) + disp.phase(w) + loss_phase(loss_p, w);
-        let target = 2.0 * PI * n as f64;
-        out.push(1731.234 * (phi - target) / target);
-    }
-    Some(out)
+    let front = FrontSupport::Rigid.reflection(fs, f1);
+    let fit = DispersionFit::new(fs, f1, b, loss_p, front, k);
+    let errors = fit.errors(disp)?;
+    Some(errors.map(|(error, _)| error).collect())
 }
 
 /// Partials above `FIT_FW` count progressively less in the fit.
 pub const FIT_FW: f64 = 3000.0;
 
 pub fn fit_error(fs: f64, f1: f64, b: f64, loss_p: f64, disp: &Dispersion, k: usize) -> f64 {
-    let Some(errs) = partial_errors(fs, f1, b, loss_p, disp, k) else {
-        return f64::INFINITY;
-    };
-    let (mut acc, mut wsum) = (0.0, 0.0);
-    for (i, e) in errs.iter().enumerate() {
-        let f = partial_freq(f1, b, i + 2);
-        let w = 1.0 / (1.0 + (f / FIT_FW).powi(4));
-        acc += w * e * e;
-        wsum += w;
+    let front = FrontSupport::Rigid.reflection(fs, f1);
+    DispersionFit::new(fs, f1, b, loss_p, front, k).error(disp)
+}
+
+/// Compare the low modes as well as the wider band of a long acoustic string.
+/// With many audible modes below FIT_FW, a frequency-only fit can trade away
+/// several cents in the first few partials to improve the upper spectrum.
+struct DispersionFit {
+    fundamental: f64,
+    fundamental_lag: f64,
+    modes: Vec<(f64, f64, f64)>,
+    weight_sum: f64,
+}
+
+impl DispersionFit {
+    fn new(fs: f64, f1: f64, b: f64, loss_p: f64, front: EndReflection, k: usize) -> Self {
+        let omega = |f| 2.0 * PI * f / fs;
+        let supported = front.mix > 0.0;
+        let lag = |w| loss_phase(loss_p, w) + if supported { front.phase(w) } else { 0.0 };
+        let modes: Vec<_> = (2..=k).map(|n| {
+            let f = partial_freq(f1, b, n);
+            let w = omega(f);
+            let low_modes = if supported { 1.0 + 24.0 / (1.0 + (n as f64 / 7.0).powi(4)) } else { 1.0 };
+            let weight = low_modes / (1.0 + (f / FIT_FW).powi(4));
+            (w, lag(w), weight)
+        }).collect();
+        let weight_sum = modes.iter().map(|mode| mode.2).sum();
+        Self { fundamental: omega(f1), fundamental_lag: lag(omega(f1)), modes, weight_sum }
     }
-    (acc / wsum).sqrt()
+
+    fn errors<'a>(&'a self, disp: &'a Dispersion) -> Option<impl Iterator<Item = (f64, f64)> + 'a> {
+        let w1 = self.fundamental;
+        let delay = (2.0 * PI - disp.phase(w1) - self.fundamental_lag) / w1;
+        let integer = (delay - 0.5).floor();
+        if integer < 2.0 {
+            return None;
+        }
+        let eta = fractional_tuning(delay - integer, w1);
+        Some(self.modes.iter().enumerate().map(move |(i, &(w, lag, weight))| {
+            let target = 2.0 * PI * (i + 2) as f64;
+            let phase = w * integer + ap_phase(eta, w) + disp.phase(w) + lag;
+            (1731.234 * (phase - target) / target, weight)
+        }))
+    }
+
+    fn error(&self, disp: &Dispersion) -> f64 {
+        let Some(errors) = self.errors(disp) else { return f64::INFINITY };
+        let sum: f64 = errors.map(|(error, weight)| weight * error * error).sum();
+        (sum / self.weight_sum).sqrt()
+    }
 }
 
 /// Number of partials considered by the fit.
@@ -529,16 +761,16 @@ pub fn fit_partials(fs: f64, f1: f64, b: f64) -> usize {
 
 /// Cascades of M identical first-order allpasses (cheap; good for
 /// mid/treble): the best one for each `max_ap` in `budgets`.
-fn design_first_order(fs: f64, f1: f64, b: f64, loss_p: f64, budgets: &[usize], k: usize) -> Vec<Dispersion> {
+fn design_first_order(budgets: &[usize], fit: &impl Fn(&Dispersion) -> f64) -> Vec<(Dispersion, f64)> {
     let cands = [1usize, 2, 3, 4, 6, 8, 10, 12, 14, 16];
     let most = budgets.iter().copied().max().unwrap_or(0);
-    let mut results: Vec<(Dispersion, f64)> = vec![(Dispersion::none(), fit_error(fs, f1, b, loss_p, &Dispersion::none(), k))];
+    let mut results = vec![(Dispersion::none(), fit(&Dispersion::none()))];
     for &m in cands.iter().filter(|&&m| m <= most) {
         let mut d = Dispersion { m_ap: m, a_ap: 0.0, poles: vec![], design: None };
         let mut best = (0.0, f64::INFINITY);
         for i in 0..98 {
             d.a_ap = -0.01 * i as f64;
-            let e = fit_error(fs, f1, b, loss_p, &d, k);
+            let e = fit(&d);
             if e < best.1 {
                 best = (d.a_ap, e);
             }
@@ -546,7 +778,7 @@ fn design_first_order(fs: f64, f1: f64, b: f64, loss_p: f64, budgets: &[usize], 
         let centre = best.0;
         for i in 0..41 {
             d.a_ap = (centre - 0.01 + 0.0005 * i as f64).min(0.0);
-            let e = fit_error(fs, f1, b, loss_p, &d, k);
+            let e = fit(&d);
             if e < best.1 {
                 best = (d.a_ap, e);
             }
@@ -560,7 +792,7 @@ fn design_first_order(fs: f64, f1: f64, b: f64, loss_p: f64, budgets: &[usize], 
             let within = || results.iter().filter(|r| r.0.m_ap <= max_ap);
             let min_err = within().map(|r| r.1).fold(f64::INFINITY, f64::min);
             let tol = (1.3 * min_err).max(1.0);
-            within().find(|r| r.1 <= tol).unwrap().0.clone()
+            within().find(|r| r.1 <= tol).unwrap().clone()
         })
         .collect()
 }
@@ -629,18 +861,19 @@ pub fn design_dispersion(fs: f64, f1: f64, b: f64, loss_p: f64, max_ap: usize, m
 /// candidates are only evaluated once): (filter, fit error) per budget, and
 /// the number of partials considered.
 pub fn design_dispersions(fs: f64, f1: f64, b: f64, loss_p: f64, budgets: &[(usize, usize)]) -> (Vec<(Dispersion, f64)>, usize) {
+    design_supported_dispersions(fs, f1, b, loss_p, FrontSupport::Rigid.reflection(fs, f1), budgets)
+}
+
+pub(crate) fn design_supported_dispersions(fs: f64, f1: f64, b: f64, loss_p: f64,
+    front: EndReflection, budgets: &[(usize, usize)]) -> (Vec<(Dispersion, f64)>, usize) {
     let k = fit_partials(fs, f1, b);
     if k < 2 {
         return (budgets.iter().map(|_| (Dispersion::none(), 0.0)).collect(), k);
     }
+    let target = DispersionFit::new(fs, f1, b, loss_p, front, k);
+    let fit = |d: &Dispersion| target.error(d);
     let aps: Vec<usize> = budgets.iter().map(|b| b.0).collect();
-    let mut best: Vec<(Dispersion, f64)> = design_first_order(fs, f1, b, loss_p, &aps, k)
-        .into_iter()
-        .map(|d| {
-            let e = fit_error(fs, f1, b, loss_p, &d, k);
-            (d, e)
-        })
-        .collect();
+    let mut best = design_first_order(&aps, &fit);
     let wanted: Vec<bool> = budgets.iter().zip(&best).map(|(bud, be)| bud.1 > 0 && be.1 > 1.5).collect();
     if wanted.iter().any(|&w| w) {
         // Largest accurate band that fits the section budget.
@@ -650,7 +883,7 @@ pub fn design_dispersions(fs: f64, f1: f64, b: f64, loss_p: f64, budgets: &[(usi
                 if let Some(d) = design_abel_smith(fs, f1, b, fc, beta) {
                     let fits = |i: usize| wanted[i] && d.poles.len() <= budgets[i].1;
                     if (0..budgets.len()).any(fits) {
-                        let e = fit_error(fs, f1, b, loss_p, &d, k);
+                        let e = fit(&d);
                         for i in 0..budgets.len() {
                             if fits(i) && e < 0.8 * best[i].1 {
                                 best[i] = (d.clone(), e);
@@ -693,6 +926,24 @@ mod unison_tests {
     use super::*;
 
     #[test]
+    fn copper_wrap_adds_mass_without_increasing_core_stiffness() {
+        for midi in MIDI_LO..MIDI_LO + NKEYS {
+            let key = Unison::Acoustic.key_params(midi);
+            let wave_speed = 2.0 * key.length * key.f1;
+            let density = key.z / wave_speed;
+            let core_density = 7850.0 * key.ea / 2.0e11;
+            assert!((1.0 - core_density / density - key.winding_mass_share).abs() < 1e-12);
+            assert_eq!(key.winding_mass_share > 0.0, midi < 46);
+            assert!((350.0..1500.0).contains(&(key.z * wave_speed)));
+        }
+        let low = Unison::Acoustic.key_params(21);
+        let tenor = Unison::Acoustic.key_params(60);
+        let high = Unison::Acoustic.key_params(108);
+        assert!(low.winding_mass_share > 0.7);
+        assert!(high.ea < tenor.ea && high.b_inh > tenor.b_inh);
+    }
+
+    #[test]
     fn acoustic_unison_preserves_string_count_pitch_center_and_bridge_load() {
         for midi in MIDI_LO..MIDI_LO + NKEYS {
             let original = Unison::Reference.key_params(midi);
@@ -700,6 +951,7 @@ mod unison_tests {
             let strings = match midi { 21..=32 => 1, 33..=44 => 2, _ => 3 };
             assert_eq!(acoustic.n_struck, strings);
             assert_eq!(acoustic.n_wg, original.n_wg);
+            assert_eq!(acoustic.rocking_pickup > 0.0, strings > 1);
             assert_eq!(acoustic.contact_gaps[0], 0.0);
             assert!(acoustic.contact_gaps[..strings].windows(2).all(|pair| pair[0] < pair[1]));
             assert!(acoustic.contact_gaps[strings..].iter().all(|&gap| gap == 0.0));
@@ -714,6 +966,12 @@ mod unison_tests {
             let load = |key: &KeyParams| key.coupling[..strings].iter().map(|w| w * w).sum::<f64>();
             assert!((center(&original) - center(&acoustic)).abs() < 1e-12);
             assert!((load(&original) - load(&acoustic)).abs() < 1e-12);
+            let pitches = &acoustic.detune[..strings];
+            let highest = pitches.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let lowest = pitches.iter().copied().fold(f64::INFINITY, f64::min);
+            assert!(highest - lowest <= 5.5 + 1e-10);
+            let beat_hz = acoustic.f1 * (2f64.powf(highest / 1200.0) - 2f64.powf(lowest / 1200.0));
+            assert!((0.15..2.0).contains(&beat_hz), "key {midi}, beat {beat_hz}");
             assert!((acoustic.detune[0] - acoustic.detune[1]).abs()
                 > (original.detune[0] - original.detune[1]).abs());
             assert!(acoustic.coupling[..strings].iter().all(|w| (0.92..=1.09).contains(w)));

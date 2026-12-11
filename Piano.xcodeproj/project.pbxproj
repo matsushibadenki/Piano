@@ -15,16 +15,20 @@
 		0BEF923B7EA182FDBFBC9C60 /* PianoPerformance.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0C28B7293D082FE3BAA0456 /* PianoPerformance.swift */; };
 		0EAD32B2C69F7E8420917133 /* KeyboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95A2426AE581076DA0A8D119 /* KeyboardView.swift */; };
 		0F167A9C42BA9A998A1961D5 /* PianoAudioUnit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00D5B18824EE092918A1319D /* PianoAudioUnit.swift */; };
+		11CAC2285FB203FD3631ABBF /* PianoToneComparison.swift in Sources */ = {isa = PBXBuildFile; fileRef = 546E6EDFCC8D4835B0D140CE /* PianoToneComparison.swift */; };
 		172012D6E44A0FDA31CDFA28 /* PianoMIDI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2C8D0039E4B2A1D24382C6E /* PianoMIDI.swift */; };
 		19B90EBC0943CD9CB0CA2DD9 /* PianoAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69FE9207F1C27EF440CD60DC /* PianoAudio.swift */; };
 		1B6B646123199F3FB584A2D3 /* PianoPerformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BBEF5628DF1868DCF5C82A1 /* PianoPerformanceTests.swift */; };
 		1D09413FB8EC18E8C5254674 /* clair-de-lune.mid in Resources */ = {isa = PBXBuildFile; fileRef = FDBA4D9A0CAB3E7CB2731DB1 /* clair-de-lune.mid */; };
 		227552D7FEBF0B59493C409B /* PianoEventQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44F3FDB8E996E5AB3A0B5AAA /* PianoEventQueue.swift */; };
 		273280E1AB3A32B9A92CA940 /* MIDIFilePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D8DED53FCF4BBFE8D4AD19E /* MIDIFilePlayer.swift */; };
+		27EB3EA71BFA5FF4AFEA8EFC /* PianoToneComparison.swift in Sources */ = {isa = PBXBuildFile; fileRef = 546E6EDFCC8D4835B0D140CE /* PianoToneComparison.swift */; };
 		28C14F28F9CB0A46523DD04C /* PianoParameter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B7AC3131012E6360455D82C /* PianoParameter.swift */; };
 		2A62A04BAC42495983B7A6EE /* PianoPerformance.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0C28B7293D082FE3BAA0456 /* PianoPerformance.swift */; };
 		34FB2737325DB99432AB65EE /* PianoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62E2FFB256AFB4EB19129A93 /* PianoApp.swift */; };
 		3B759AB4CFB1A94749592B54 /* PianoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62E2FFB256AFB4EB19129A93 /* PianoApp.swift */; };
+		3FDE9E6050B0198B44C8605E /* PianoTonePreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FE37C127217EE2F4CB65F64 /* PianoTonePreset.swift */; };
+		3FE8364D97FE473E5139C165 /* MIDIWAVExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFC5A2DBE7527752F8E9FBFB /* MIDIWAVExport.swift */; };
 		43C4B43C391C37C9284D60C1 /* MIDIFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0504288DEA6DB7FB78AD5C7 /* MIDIFile.swift */; };
 		444AAD24E2767E94C50A6550 /* MIDIFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5957B64E2CF397ED0228D28 /* MIDIFileTests.swift */; };
 		494C16589795B21B09270202 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 404FFC6846D605CBF1753E3F /* Localizable.strings */; };
@@ -60,6 +64,8 @@
 		CD4ABD6F0543F4A6278CC155 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = BC79DDB849C71082C0018EB3 /* InfoPlist.strings */; };
 		CDB2CCE4725C9B9BBDD2F0BC /* PianoMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7C8FEBC8CCC3AF5B778C3E6 /* PianoMotion.swift */; };
 		D6431A17FED250A7003228B3 /* AnimeJS-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 0E4249C30A7CFD361D909B48 /* AnimeJS-LICENSE.txt */; };
+		DF5030072A16740D1E7727D8 /* PianoTonePreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FE37C127217EE2F4CB65F64 /* PianoTonePreset.swift */; };
+		E19E15D67A68EDBB35E460E5 /* MIDIWAVExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFC5A2DBE7527752F8E9FBFB /* MIDIWAVExport.swift */; };
 		E43630BD890A5BF95D325138 /* MIDIInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0238243698453DFAF9F26946 /* MIDIInput.swift */; };
 		EC2945CECBE2103152CBDDDD /* anime.umd.min.js in Resources */ = {isa = PBXBuildFile; fileRef = 35047CC409E37A07661BD39B /* anime.umd.min.js */; };
 		EEBC1C0607F13C0D963E5D18 /* PianoModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B2B9C455175179828B75621 /* PianoModel.swift */; };
@@ -115,6 +121,7 @@
 		0238243698453DFAF9F26946 /* MIDIInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIDIInput.swift; sourceTree = "<group>"; };
 		081A474FFFB38AF987A0070C /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		0E4249C30A7CFD361D909B48 /* AnimeJS-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "AnimeJS-LICENSE.txt"; sourceTree = "<group>"; };
+		0FE37C127217EE2F4CB65F64 /* PianoTonePreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PianoTonePreset.swift; sourceTree = "<group>"; };
 		186DFDCF8B9E9349878A4238 /* Piano.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Piano.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1B2B9C455175179828B75621 /* PianoModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PianoModel.swift; sourceTree = "<group>"; };
 		1BBEF5628DF1868DCF5C82A1 /* PianoPerformanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PianoPerformanceTests.swift; sourceTree = "<group>"; };
@@ -123,6 +130,7 @@
 		35047CC409E37A07661BD39B /* anime.umd.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = anime.umd.min.js; sourceTree = "<group>"; };
 		44F3FDB8E996E5AB3A0B5AAA /* PianoEventQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PianoEventQueue.swift; sourceTree = "<group>"; };
 		47883748E5185116AACD6639 /* LICENSE */ = {isa = PBXFileReference; path = LICENSE; sourceTree = "<group>"; };
+		546E6EDFCC8D4835B0D140CE /* PianoToneComparison.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PianoToneComparison.swift; sourceTree = "<group>"; };
 		5B9E7F08779AFC3853AB795F /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		62E2FFB256AFB4EB19129A93 /* PianoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PianoApp.swift; sourceTree = "<group>"; };
 		6489E238F1508689DDBB7ECA /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -137,6 +145,7 @@
 		B5A3B298D83B8BF55511DD16 /* PianoAudioUnit.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = PianoAudioUnit.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C0504288DEA6DB7FB78AD5C7 /* MIDIFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIDIFile.swift; sourceTree = "<group>"; };
 		C5957B64E2CF397ED0228D28 /* MIDIFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIDIFileTests.swift; sourceTree = "<group>"; };
+		CFC5A2DBE7527752F8E9FBFB /* MIDIWAVExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIDIWAVExport.swift; sourceTree = "<group>"; };
 		F2C8D0039E4B2A1D24382C6E /* PianoMIDI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PianoMIDI.swift; sourceTree = "<group>"; };
 		F7C8FEBC8CCC3AF5B778C3E6 /* PianoMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PianoMotion.swift; sourceTree = "<group>"; };
 		F9C1ACCA4CBF85FC120199A3 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -157,9 +166,12 @@
 			children = (
 				C0504288DEA6DB7FB78AD5C7 /* MIDIFile.swift */,
 				8D8DED53FCF4BBFE8D4AD19E /* MIDIFilePlayer.swift */,
+				CFC5A2DBE7527752F8E9FBFB /* MIDIWAVExport.swift */,
 				44F3FDB8E996E5AB3A0B5AAA /* PianoEventQueue.swift */,
 				F7C8FEBC8CCC3AF5B778C3E6 /* PianoMotion.swift */,
 				A0C28B7293D082FE3BAA0456 /* PianoPerformance.swift */,
+				546E6EDFCC8D4835B0D140CE /* PianoToneComparison.swift */,
+				0FE37C127217EE2F4CB65F64 /* PianoTonePreset.swift */,
 			);
 			path = Standalone;
 			sourceTree = "<group>";
@@ -519,6 +531,7 @@
 				F1AFCB1676158C5628699272 /* MIDIFile.swift in Sources */,
 				273280E1AB3A32B9A92CA940 /* MIDIFilePlayer.swift in Sources */,
 				E43630BD890A5BF95D325138 /* MIDIInput.swift in Sources */,
+				E19E15D67A68EDBB35E460E5 /* MIDIWAVExport.swift in Sources */,
 				3B759AB4CFB1A94749592B54 /* PianoApp.swift in Sources */,
 				035E9DDB7D9D4BC1868DF70C /* PianoAudio.swift in Sources */,
 				227552D7FEBF0B59493C409B /* PianoEventQueue.swift in Sources */,
@@ -527,6 +540,8 @@
 				CDB2CCE4725C9B9BBDD2F0BC /* PianoMotion.swift in Sources */,
 				C7E608D976C35F6FE29ECAA8 /* PianoParameter.swift in Sources */,
 				083DA975D90ADC4AAAE0F9FA /* PianoPerformance.swift in Sources */,
+				11CAC2285FB203FD3631ABBF /* PianoToneComparison.swift in Sources */,
+				DF5030072A16740D1E7727D8 /* PianoTonePreset.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -549,6 +564,7 @@
 				9A3B04078C8CB1BD38BF47B0 /* MIDIFile.swift in Sources */,
 				BD306501E5AA0C25010DE9C5 /* MIDIFilePlayer.swift in Sources */,
 				6EAE69A168168B3B0FB4E72B /* MIDIInput.swift in Sources */,
+				3FE8364D97FE473E5139C165 /* MIDIWAVExport.swift in Sources */,
 				34FB2737325DB99432AB65EE /* PianoApp.swift in Sources */,
 				19B90EBC0943CD9CB0CA2DD9 /* PianoAudio.swift in Sources */,
 				7B14A8D251738CBFE192A94E /* PianoEventQueue.swift in Sources */,
@@ -557,6 +573,8 @@
 				A6AF40337D4B6BD186307EA0 /* PianoMotion.swift in Sources */,
 				0B1C4E7293217DDE1E81182A /* PianoParameter.swift in Sources */,
 				2A62A04BAC42495983B7A6EE /* PianoPerformance.swift in Sources */,
+				27EB3EA71BFA5FF4AFEA8EFC /* PianoToneComparison.swift in Sources */,
+				3FDE9E6050B0198B44C8605E /* PianoTonePreset.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

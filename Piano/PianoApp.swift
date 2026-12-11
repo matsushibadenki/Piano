@@ -30,14 +30,27 @@ struct PianoView: View {
     @State private var midi = MIDIInput()
     @State private var performance = PianoPerformance()
     @State private var octave = 4
-    @AppStorage(PianoParameter.filterSlope.storageKey) private var filterSlope = PianoParameter.filterSlope.defaultPercent
+    @AppStorage(PianoToneComparison.storageKey) private var toneArchive = Data()
+    @State private var tone = PianoToneComparison(defaults: .standard)
     @StateObject private var filePlayer = MIDIFilePlayer()
     @State private var midiFile: MIDIFile?
     @State private var isSoundTest = false
     @State private var scrubPosition: TimeInterval?
-    @State private var importingMIDI = false
+    @State private var importingFile = false
+    @State private var importKind = FileKind.midi
     @State private var midiImportFailed = false
     @State private var importTask: Task<Void, Never>?
+    @State private var presetToSave: PianoTonePreset?
+    @State private var presetFilename = ""
+    @State private var savingPreset = false
+    @State private var pendingPreset: PianoTonePreset?
+    @State private var confirmingPreset = false
+    @State private var presetError: PresetError?
+    @State private var wavTask: Task<Void, Never>?
+    @State private var temporaryWAV: URL?
+    @State private var savingWAV = false
+    @State private var wavExportFailed = false
+    @State private var wavFailureMessage: LocalizedStringKey = "Check that enough storage is available and try again."
     @State private var info = false
     @State private var visibleNotes = 14
     var playsAudio = true
@@ -48,12 +61,13 @@ struct PianoView: View {
         #if os(macOS)
         GeometryReader { proxy in
             VStack(spacing: 8) {
+                toneSelection
                 ViewThatFits(in: .vertical) {
                     toneControls(width: proxy.size.width - 32)
                         .fixedSize(horizontal: false, vertical: true)
                     ScrollView { toneControls(width: proxy.size.width - 32) }
                 }
-                KeyLevelPanel(audio: audio)
+                keyLevelPanel
                 controls.modifier(PianoReveal(delay: 0.035))
                 retryAudio
                 keyboard(layout: .full, showLabels: true, miniature: true)
@@ -73,14 +87,16 @@ struct PianoView: View {
                 if compact {
                     ScrollView(.horizontal) {
                         HStack(alignment: .top, spacing: Self.panelGap) {
+                            toneSelection
                             ForEach(Self.tonePanels) { tonePanel($0) }
-                            KeyLevelPanel(audio: audio)
+                            keyLevelPanel
                                 .frame(width: 300)
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 } else {
                     let width = proxy.size.width - 32
+                    toneSelection
                     ViewThatFits(in: .vertical) {
                         toneControls(width: width)
                             .fixedSize(horizontal: false, vertical: true)
@@ -89,7 +105,7 @@ struct PianoView: View {
                         }
                     }
                     .frame(maxHeight: proxy.size.height * 0.48)
-                    KeyLevelPanel(audio: audio)
+                    keyLevelPanel
                 }
                 retryAudio
                 controls.modifier(PianoReveal(delay: 0.035))
@@ -113,6 +129,20 @@ struct PianoView: View {
     }
 
     var body: some View {
+        fileDialogs
+            .alert("Playing the piano", isPresented: $info) {
+                Button("OK", role: .cancel) {}
+            } message: {
+            #if os(macOS)
+                Text("Click or drag across any of the 88 keys. Drag a sound knob up or down to adjust it. Double-click it to reset. Use the damper slider and soft pedal to shape the sound.")
+            #else
+                Text("Touch several keys to play a chord. Use the arrows to change octaves and the slider to set hammer velocity. Use the damper slider to control how long released notes ring. Use the soft pedal for a gentler tone on the next notes. Drag the sound knobs vertically to adjust them.")
+            #endif
+            }
+            .environment(\.locale, language.locale)
+    }
+
+    private var instrument: some View {
         instrumentLayout
             .background {
                 LinearGradient(colors: [Color(white: 0.13), Color(white: 0.065)],
@@ -123,21 +153,22 @@ struct PianoView: View {
             .tint(brass)
             .task {
                 guard playsAudio else { return }
-                for parameter in PianoParameter.allCases {
-                    let percent = UserDefaults.standard.object(forKey: parameter.storageKey) as? Int
-                    audio.setParameter(parameter, percent: percent ?? parameter.defaultPercent)
-                }
-                for note in PianoParameters.notes {
-                    let db = UserDefaults.standard.float(forKey: PianoParameters.keyStorage(note))
-                    audio.setKeyLevel(note, db: db)
-                }
+                audio.applyTone(tone.current)
                 midi.start(receive: receiveMIDI) { source in
                     performance.disconnect(source, send: audio.send)
                 }
                 if phase == .active { audio.start(damper: performance.damper) }
             }
+            .onChange(of: toneArchive) { _, archive in
+                guard let restored = try? JSONDecoder().decode(PianoToneComparison.self, from: archive),
+                      restored != tone else { return }
+                tone = restored
+                audio.applyTone(tone.current)
+            }
             .onDisappear {
                 importTask?.cancel()
+                wavTask?.cancel()
+                if !savingWAV { discardTemporaryWAV() }
                 stopFilePlayback()
                 midi.stop()
                 performance.resetInputs()
@@ -172,28 +203,62 @@ struct PianoView: View {
                 audio.send(.sostenuto(performance.sostenuto, capture: false))
                 audio.start(damper: performance.damper)
             }
-            .fileImporter(isPresented: $importingMIDI, allowedContentTypes: [.midi]) { result in
-                guard case let .success(url) = result else {
-                    midiImportFailed = true
-                    return
+    }
+
+    private var fileDialogs: some View {
+        presetDialogs
+            .fileImporter(isPresented: $importingFile, allowedContentTypes: [importKind.contentType]) { result in
+                switch result {
+                case let .success(url): importFile(url, kind: importKind)
+                case .failure: showImportError(importKind)
                 }
-                importMIDI(url)
             }
             .alert("Could not open MIDI file", isPresented: $midiImportFailed) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text("Choose a standard MIDI file with playable piano notes.")
             }
-            .alert("Playing the piano", isPresented: $info) {
+            .fileMover(isPresented: $savingWAV, file: temporaryWAV) { result in
+                discardTemporaryWAV()
+                if case .failure = result { showWAVError() }
+            } onCancellation: {
+                discardTemporaryWAV()
+            }
+            .alert("Could not export WAV", isPresented: $wavExportFailed) {
                 Button("OK", role: .cancel) {}
             } message: {
-            #if os(macOS)
-                Text("Click or drag across any of the 88 keys. Drag a sound knob up or down to adjust it. Double-click it to reset. Use the damper slider and soft pedal to shape the sound.")
-            #else
-                Text("Touch several keys to play a chord. Use the arrows to change octaves and the slider to set hammer velocity. Use the damper slider to control how long released notes ring. Use the soft pedal for a gentler tone on the next notes. Drag the sound knobs vertically to adjust them.")
-            #endif
+                Text(wavFailureMessage)
             }
-            .environment(\.locale, language.locale)
+    }
+
+    private var presetDialogs: some View {
+        instrument
+            .fileExporter(isPresented: $savingPreset, item: presetToSave, contentTypes: [.json],
+                          defaultFilename: presetFilename) { result in
+                presetToSave = nil
+                if case .failure = result { presetError = .save }
+            } onCancellation: {
+                presetToSave = nil
+            }
+            .alert("Load tone preset", isPresented: $confirmingPreset, presenting: pendingPreset) { preset in
+                Button("Load tone preset") {
+                    tone.current = preset.tone
+                    audio.applyTone(tone.current)
+                    saveTone()
+                    pendingPreset = nil
+                }
+                Button("Cancel", role: .cancel) { pendingPreset = nil }
+            } message: { _ in
+                Text("Replace the tone settings in slot \(tone.active.rawValue)?")
+            }
+            .alert("Tone preset", isPresented: Binding(
+                get: { presetError != nil },
+                set: { if !$0 { presetError = nil } }
+            ), presenting: presetError) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { error in
+                Text(error.message)
+            }
     }
 
     @ViewBuilder private var retryAudio: some View {
@@ -211,6 +276,102 @@ struct PianoView: View {
                      onAccessibilityPlay: playAccessibleNote)
     }
 
+    private var toneSelection: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            concertSelector
+            Picker("Compare tone settings", selection: Binding(
+                get: { tone.active },
+                set: selectTone
+            )) {
+                ForEach(PianoToneComparison.Slot.allCases, id: \.self) { slot in
+                    Text(verbatim: slot.rawValue).tag(slot)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 92)
+            .accessibilityLabel(Text("Compare tone settings"))
+            .help(Text("Switch between two independently saved tones."))
+            presetMenu
+        }
+    }
+
+    private var presetMenu: some View {
+        Menu {
+            Button("Save tone preset", systemImage: "square.and.arrow.up") {
+                presetToSave = PianoTonePreset(tone: tone.current)
+                presetFilename = String(localized: "Piano Preset \(tone.active.rawValue)", locale: language.locale)
+                savingPreset = true
+            }
+            Button("Open tone preset", systemImage: "folder") { chooseFile(.preset) }
+        } label: {
+            Image(systemName: "doc")
+                .frame(width: 44, height: 32)
+                .contentShape(Rectangle())
+                .accessibilityHidden(true)
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.borderlessButton)
+        .foregroundStyle(brass)
+        .accessibilityLabel(Text("Tone preset"))
+        .help(Text("Tone preset"))
+    }
+
+    private func selectTone(_ slot: PianoToneComparison.Slot) {
+        guard tone.active != slot else { return }
+        tone.select(slot)
+        audio.applyTone(tone.current)
+        saveTone()
+    }
+
+    private func saveTone() {
+        if let archive = try? JSONEncoder().encode(tone) { toneArchive = archive }
+    }
+
+    private func setToneParameter(_ parameter: PianoParameter, percent: Int) {
+        let value = Int(parameter.boundedPercent(Float(percent)).rounded())
+        guard tone.current[parameter] != value else { return }
+        tone.current[parameter] = value
+        audio.setParameter(parameter, percent: value)
+        saveTone()
+    }
+
+    private var keyLevelPanel: some View {
+        KeyLevelPanel(audio: audio, levels: PianoParameters.notes.map(tone.current.keyLevel)) { note, value in
+            tone.current.setKeyLevel(note, db: value)
+            audio.setKeyLevel(note, db: value)
+            saveTone()
+        }
+    }
+
+    private var concertSelector: some View {
+        let parameter = PianoParameter.concertGrand
+        let concertPercent = tone.current[parameter]
+        let index = Int(parameter.displayed(parameter.boundedPercent(Float(concertPercent))).rounded())
+        let selected = ConcertGrand(rawValue: index) ?? .f1
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("Concert voicing").foregroundStyle(brass)
+                Text(verbatim: selected.name)
+            }
+            .font(SynthControlFinish.legend)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            Picker("Concert voicing", selection: Binding(
+                get: { selected },
+                set: { setToneParameter(parameter, percent: Int(parameter.normalized(Float($0.rawValue)).rounded())) }
+            )) {
+                ForEach(ConcertGrand.allCases, id: \.self) { grand in
+                    Text(verbatim: grand.model).tag(grand)
+                        .accessibilityLabel(Text(verbatim: grand.name))
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+        .frame(maxWidth: 300, alignment: .leading)
+    }
+
     private struct TonePanel: Identifiable {
         let id: String
         let parameters: [PianoParameter]
@@ -218,9 +379,11 @@ struct PianoView: View {
 
     private static let panelGap: CGFloat = 6
     private static let tonePanels: [TonePanel] = [
-        TonePanel(id: "Voicing", parameters: [.hammer, .brightness, .unison, .inharmonicity, .duplexResonance]),
+        TonePanel(id: "Tuning", parameters: [.referencePitch, .stretchTuning, .temperament]),
+        TonePanel(id: "Voicing", parameters: [.hammer, .brightness, .attackGrain]),
+        TonePanel(id: "Strings", parameters: [.unison, .stringDetune, .inharmonicity]),
         TonePanel(id: "Action & pedals", parameters: [.actionNoise, .releaseNoise, .halfPedalResponse, .softPedalDepth, .pedalNoise]),
-        TonePanel(id: "Soundboard & space", parameters: [.decay, .resonance, .body]),
+        TonePanel(id: "Soundboard & space", parameters: [.warmth, .decay, .resonance, .body, .duplexResonance]),
         TonePanel(id: "Touch & travel", parameters: [.touchCurve, .minimumVelocity, .maximumVelocity, .pedalStart, .pedalFull]),
         TonePanel(id: "Listening position", parameters: [.audience, .stereoWidth, .reverb, .roomDecay]),
         TonePanel(id: "Output EQ", parameters: [.eqBass, .eqMid, .eqHigh]),
@@ -267,11 +430,14 @@ struct PianoView: View {
             HStack(alignment: .top, spacing: 4) {
                 ForEach(panel.parameters, id: \.self) { parameter in
                     Group {
-                        if parameter == .filterSlope {
+                        switch parameter {
+                        case .filterSlope:
                             filterSlopeSwitch
-                        } else {
-                            SoundKnob(parameter: parameter) {
-                                audio.setParameter(parameter, percent: $0)
+                        case .temperament:
+                            temperamentSwitch
+                        default:
+                            SoundKnob(parameter: parameter, value: tone.current[parameter]) {
+                                setToneParameter(parameter, percent: $0)
                             }
                         }
                     }
@@ -290,12 +456,53 @@ struct PianoView: View {
 
     private func knobWidth(for parameter: PianoParameter) -> CGFloat {
         switch parameter {
+        case .temperament: 150
+        case .stretchTuning: 58
         case .body, .inharmonicity: 64
         case .actionNoise, .releaseNoise, .halfPedalResponse: 52
         case .brightness, .resonance, .reverb, .filterSlope, .softPedalDepth,
              .cabinetResonance, .cabinetBass, .cabinetMid, .cabinetTreble: 54
         default: 46
         }
+    }
+
+    private var temperamentSwitch: some View {
+        let control = PianoParameter.temperament
+        let index = Int(control.displayed(Float(tone.current[control])).rounded())
+        let selected = PianoTemperament(rawValue: index) ?? .equal
+        return VStack(spacing: 1) {
+            Text("Temperament")
+                .accessibilityHidden(true)
+            HStack(spacing: 3) {
+                ForEach(PianoTemperament.allCases, id: \.self) { mode in
+                    let active = mode == selected
+                    let edge = RoundedRectangle(cornerRadius: 6)
+                    Button {
+                        setToneParameter(control, percent: Int(control.normalized(Float(mode.rawValue))))
+                    } label: {
+                        Text(LocalizedStringKey(mode.shortTitle))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .foregroundStyle(active ? SynthControlFinish.amber : SynthControlFinish.ink)
+                            .padding(.horizontal, 2)
+                            .frame(width: 48, height: 28)
+                            .background(LinearGradient(colors: [Color(white: 0.20), Color(white: 0.07)],
+                                                       startPoint: .top, endPoint: .bottom), in: edge)
+                            .overlay { edge.strokeBorder(brass.opacity(active ? 0.68 : 0.20), lineWidth: 1) }
+                            .frame(height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PianoButtonStyle())
+                    .accessibilityLabel(Text(LocalizedStringKey(mode.title)))
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .help(Text(LocalizedStringKey(mode.title)))
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text("Temperament"))
+        }
+        .font(SynthControlFinish.legend)
+        .foregroundStyle(SynthControlFinish.ink)
     }
 
     private var maximumOctave: Int { visibleNotes == 14 ? 6 : 7 }
@@ -460,9 +667,10 @@ struct PianoView: View {
     }
 
     private var filterSlopeSwitch: some View {
+        let filterSlope = tone.current[.filterSlope]
         let steep = Binding(
             get: { filterSlope >= 50 },
-            set: { filterSlope = $0 ? 100 : 0 }
+            set: { setToneParameter(.filterSlope, percent: $0 ? 100 : 0) }
         )
         let slope = filterSlope >= 50 ? "24 dB/oct" : "12 dB/oct"
         return VStack(spacing: 1) {
@@ -480,9 +688,6 @@ struct PianoView: View {
         }
         .font(SynthControlFinish.legend)
         .foregroundStyle(SynthControlFinish.ink)
-        .onChange(of: filterSlope, initial: true) { _, value in
-            audio.setParameter(.filterSlope, percent: value)
-        }
     }
 
     private var soundTestButton: some View {
@@ -519,23 +724,118 @@ struct PianoView: View {
                     }
                     .disabled(!audio.ready)
                 }
+                if wavTask == nil {
+                    Button("Export WAV", systemImage: "waveform.badge.plus") { exportWAV(midiFile) }
+                        .disabled(temporaryWAV != nil)
+                } else {
+                    Button("Cancel WAV export", systemImage: "xmark.circle") { wavTask?.cancel() }
+                }
             }
-            Button("Open MIDI file", systemImage: "folder") { importingMIDI = true }
+            Button("Open MIDI file", systemImage: "folder") { chooseFile(.midi) }
         } label: {
-            Image(systemName: filePlayer.playing ? "play.circle.fill" : "music.note.list")
-                .frame(width: 44, height: 44)
+            Group {
+                if wavTask != nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: filePlayer.playing ? "play.circle.fill" : "music.note.list")
+                }
+            }
+            .frame(width: 44, height: 44)
         }
         .menuIndicator(.hidden)
         .menuStyle(.borderlessButton)
         .foregroundStyle(brass)
-        .accessibilityLabel(Text("MIDI file"))
-        .help(Text("MIDI file"))
+        .accessibilityLabel(wavTask == nil ? Text("MIDI file") : Text("Exporting WAV"))
+        .help(wavTask == nil ? Text("MIDI file") : Text("Exporting WAV"))
     }
 
-    private func importMIDI(_ url: URL) {
+    private func exportWAV(_ file: MIDIFile) {
+        guard wavTask == nil, temporaryWAV == nil else { return }
+        let settings = tone.current
+        let worker = Task.detached(priority: .utility) { try MIDIWAVExport.render(file, settings: settings) }
+        wavTask = Task { @MainActor in
+            defer { wavTask = nil }
+            do {
+                let url = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                if Task.isCancelled {
+                    MIDIWAVExport.discard(url)
+                } else {
+                    temporaryWAV = url
+                    savingWAV = true
+                }
+            } catch {
+                if !Task.isCancelled { showWAVError(error) }
+            }
+        }
+    }
+
+    private func discardTemporaryWAV() {
+        if let temporaryWAV { MIDIWAVExport.discard(temporaryWAV) }
+        temporaryWAV = nil
+    }
+
+    private func showWAVError(_ error: (any Error)? = nil) {
+        if let exportError = error as? MIDIWAVExport.ExportError, case .tooLong = exportError {
+            wavFailureMessage = "This MIDI file is too long for a WAV file."
+        } else {
+            wavFailureMessage = "Check that enough storage is available and try again."
+        }
+        wavExportFailed = true
+    }
+
+    private enum FileKind: Sendable {
+        case midi, preset
+
+        var contentType: UTType { self == .midi ? .midi : .json }
+
+        func load(_ url: URL) throws -> ImportedFile {
+            switch self {
+            case .midi: .midi(try MIDIFile(url: url))
+            case .preset: .preset(try PianoTonePreset(url: url))
+            }
+        }
+    }
+
+    private enum ImportedFile: Sendable {
+        case midi(MIDIFile)
+        case preset(PianoTonePreset)
+    }
+
+    private enum PresetError {
+        case open, save, version
+
+        var message: LocalizedStringKey {
+            switch self {
+            case .open: "Choose a tone preset saved by Piano."
+            case .save: "The tone preset could not be saved."
+            case .version: "This tone preset needs a newer version of Piano."
+            }
+        }
+    }
+
+    private func chooseFile(_ kind: FileKind) {
+        importKind = kind
+        importingFile = true
+    }
+
+    private func showImportError(_ kind: FileKind, error: (any Error)? = nil) {
+        if kind == .midi {
+            midiImportFailed = true
+        } else if let error = error as? PianoTonePreset.ReadError, case .unsupportedVersion = error {
+            presetError = .version
+        } else {
+            presetError = .open
+        }
+    }
+
+    private func importFile(_ url: URL, kind: FileKind) {
         importTask?.cancel()
         importTask = Task { @MainActor in
-            let load = Task.detached(priority: .userInitiated) { try MIDIFile(url: url) }
+            let load = Task.detached(priority: .userInitiated) { try kind.load(url) }
             do {
                 let file = try await withTaskCancellationHandler {
                     try await load.value
@@ -543,11 +843,17 @@ struct PianoView: View {
                     load.cancel()
                 }
                 try Task.checkCancellation()
-                stopFilePlayback()
-                midiFile = file
-                isSoundTest = false
+                switch file {
+                case let .midi(midi):
+                    stopFilePlayback()
+                    midiFile = midi
+                    isSoundTest = false
+                case let .preset(preset):
+                    pendingPreset = preset
+                    confirmingPreset = true
+                }
             } catch {
-                if !Task.isCancelled { midiImportFailed = true }
+                if !Task.isCancelled { showImportError(kind, error: error) }
             }
         }
     }
@@ -706,17 +1012,9 @@ private struct SoundKnob: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
     let parameter: PianoParameter
+    let value: Int
     let update: (Int) -> Void
-    @AppStorage private var percent: Int
     @State private var dragStart: Int?
-
-    init(parameter: PianoParameter, update: @escaping (Int) -> Void) {
-        self.parameter = parameter
-        self.update = update
-        _percent = AppStorage(wrappedValue: parameter.defaultPercent, parameter.storageKey)
-    }
-
-    private var value: Int { Int(parameter.boundedPercent(Float(percent))) }
     private var readout: String {
         if parameter == .lidOpening {
             let position: String.LocalizationValue = value == 0 ? "Closed" : value == 50 ? "Half-open" : "Open"
@@ -725,6 +1023,8 @@ private struct SoundKnob: View {
         let amount = parameter.displayed(Float(value))
         switch parameter {
         case .minimumVelocity, .maximumVelocity: return String(Int(amount.rounded()))
+        case .stringDetune: return amount.formatted(.number.precision(.fractionLength(1)).locale(locale)) + " ¢"
+        case .referencePitch: return amount.formatted(.number.precision(.fractionLength(1)).locale(locale)) + " Hz"
         case .roomDecay: return amount.formatted(.number.precision(.fractionLength(2)).locale(locale)) + " s"
         case .eqBass, .eqMid, .eqHigh: return amount.formatted(.number.precision(.fractionLength(1)).locale(locale)) + " dB"
         default: return Int(amount.rounded()).formatted(.percent.scale(1).locale(locale))
@@ -741,6 +1041,19 @@ private struct SoundKnob: View {
         case .softPedalDepth: "Soft pedal"
         case .cabinetResonance: "Cabinet level"
         case .duplexResonance: "Duplex"
+        case .attackGrain: "Grain"
+        case .referencePitch: "A4"
+        default: LocalizedStringKey(parameter.title)
+        }
+    }
+
+    private var helpLabel: LocalizedStringKey {
+        switch parameter {
+        case .filterCutoff: "Low-pass filter. At 100%, the filter is bypassed."
+        case .warmth: "Softens the attack and adds low-mid body. Set to 0% for the original voicing."
+        case .attackGrain: "Adds felt texture and slight differences in how the hammer strikes each string. Stronger strokes bring it out."
+        case .referencePitch: "Sets the pitch of A4 in hertz."
+        case .stretchTuning: "Adjusts how flat the bass and how sharp the treble are relative to A4."
         default: LocalizedStringKey(parameter.title)
         }
     }
@@ -764,19 +1077,18 @@ private struct SoundKnob: View {
         .accessibilityLabel(Text(label))
         .accessibilityValue(Text(readout))
         .accessibilityAdjustableAction { direction in
-            let step = max(2, parameter.step)
+            let step = parameter == .referencePitch ? 1 : max(2, parameter.step)
             switch direction {
             case .increment: setValue(value + step)
             case .decrement: setValue(value - step)
             @unknown default: break
             }
         }
-        .help(parameter == .filterCutoff ? Text("Low-pass filter. At 100%, the filter is bypassed.") : Text(label))
-        .onChange(of: percent, initial: true) { _, value in update(value) }
+        .help(Text(helpLabel))
     }
 
     private func setValue(_ requested: Int) {
-        percent = Int(parameter.boundedPercent(Float(requested)))
+        update(requested)
     }
 
     private var knob: some View {
@@ -818,23 +1130,18 @@ private struct SoundKnob: View {
                 setValue(start - delta)
             }
         }.onEnded { _ in dragStart = nil })
-        .onTapGesture(count: 2) { percent = parameter.defaultPercent }
+        .onTapGesture(count: 2) { update(parameter.defaultPercent) }
     }
 }
 
 private struct KeyLevelPanel: View {
     let audio: PianoAudio
+    let levels: [Float]
+    let setLevel: (Int, Float) -> Void
     @State private var selected = 60
-    @State private var levels = [Float](repeating: 0, count: PianoParameters.notes.count)
 
     private let first = PianoParameters.notes.lowerBound
     private var db: Float { levels[selected - first] }
-
-    private func setLevel(_ value: Float) {
-        levels[selected - first] = value
-        UserDefaults.standard.set(value, forKey: PianoParameters.keyStorage(selected))
-        audio.setKeyLevel(selected, db: value)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -844,7 +1151,7 @@ private struct KeyLevelPanel: View {
                     Text(verbatim: noteName(selected))
                 }
                 .fixedSize()
-                Slider(value: Binding(get: { db }, set: setLevel), in: -6...6, step: 0.25) {
+                Slider(value: Binding(get: { db }, set: { setLevel(selected, $0) }), in: -6...6, step: 0.25) {
                     Text("Key levels")
                 }
                 .labelsHidden()
@@ -866,12 +1173,6 @@ private struct KeyLevelPanel: View {
         .padding(.vertical, 4)
         .background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(SynthControlFinish.amber.opacity(0.3)) }
-        .onAppear {
-            levels = PianoParameters.notes.map {
-                let value = UserDefaults.standard.float(forKey: PianoParameters.keyStorage($0))
-                return value.isFinite ? min(6, max(-6, value)) : 0
-            }
-        }
     }
 
     private var keyOverview: some View {

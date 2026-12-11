@@ -7,6 +7,30 @@ struct MIDIFile: Sendable {
         let message: PianoMIDI
     }
 
+    /// Forward repeated attacks while keeping overlapping notes held until their last release.
+    struct NoteGate {
+        private var held: [Int: Int] = [:]
+
+        mutating func passes(_ event: PianoMIDI) -> Bool {
+            switch event {
+            case let .press(channel, note, _):
+                held[channel * 128 + note, default: 0] += 1
+            case let .release(channel, note, _):
+                let key = channel * 128 + note
+                if let count = held[key], count > 1 {
+                    held[key] = count - 1
+                    return false
+                }
+                held[key] = nil
+            case .panic:
+                held.removeAll()
+            default:
+                break
+            }
+            return true
+        }
+    }
+
     enum ImportError: Error {
         case invalidFile, noPlayableNotes
     }

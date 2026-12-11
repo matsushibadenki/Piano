@@ -97,62 +97,6 @@ impl Cabinet {
     }
 }
 
-/// Short non-speaking string segments share the bridge with the played strings.
-pub(crate) struct Duplex {
-    modes: [Mode; 8],
-    hp_coef: f32,
-    hp_state: [f32; 2],
-}
-
-impl Duplex {
-    pub(crate) fn new(fs: f64) -> Self {
-        Self {
-            modes: [
-                (2_640.0_f64, 0.085, 0.10, 0.05),
-                (3_190.0, 0.078, 0.05, 0.10),
-                (3_860.0, 0.070, 0.09, 0.06),
-                (4_580.0, 0.062, 0.06, 0.09),
-                (5_340.0, 0.054, 0.08, 0.05),
-                (6_210.0, 0.047, 0.05, 0.08),
-                (7_180.0, 0.041, 0.07, 0.04),
-                (8_320.0, 0.035, 0.04, 0.06),
-            ]
-            .map(|(hz, t60, l, r)| Mode::new(fs, hz.min(0.44 * fs), t60, l, r)),
-            hp_coef: (1.0 - (-std::f64::consts::TAU * 2_000.0 / fs).exp()) as f32,
-            hp_state: [0.0; 2],
-        }
-    }
-
-    pub(crate) fn step(&mut self, drive: [f32; 2]) -> [f32; 2] {
-        let mut filtered = [0.0; 2];
-        for (c, &x) in drive.iter().enumerate() {
-            self.hp_state[c] += self.hp_coef * (x - self.hp_state[c]);
-            filtered[c] = x - self.hp_state[c];
-        }
-        let mut result = [0.0; 2];
-        for mode in &mut self.modes {
-            let velocity = mode.step(filtered[0], filtered[1]);
-            result[0] += velocity * mode.pickup[0];
-            result[1] += velocity * mode.pickup[1];
-        }
-        result
-    }
-
-    pub(crate) fn reset(&mut self) {
-        for mode in &mut self.modes {
-            mode.state = [0.0; 2];
-        }
-        self.hp_state = [0.0; 2];
-    }
-
-    pub(crate) fn is_quiet(&self) -> bool {
-        self.modes
-            .iter()
-            .all(|mode| mode.state.iter().all(|x| x.abs() < 1e-7))
-            && self.hp_state.iter().all(|x| x.abs() < 1e-7)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

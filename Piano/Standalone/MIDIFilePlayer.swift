@@ -60,28 +60,13 @@ final class MIDIFilePlayer: ObservableObject {
         receive(.sostenuto(pedals.sostenuto, capture: false))
 
         task = Task { [weak self, clock] in
-            var held: [Int: Int] = [:]
+            var notes = MIDIFile.NoteGate()
             do {
                 for event in file.events[file.eventIndex(at: offset)...] {
                     let timestamp = start + .seconds(event.time - offset)
                     if clock.now < timestamp { try await clock.sleep(until: timestamp, tolerance: .zero) }
                     try Task.checkCancellation()
-                    switch event.message {
-                    case let .press(channel, note, _):
-                        held[channel * 128 + note, default: 0] += 1
-                    case let .release(channel, note, _):
-                        let key = channel * 128 + note
-                        if let count = held[key], count > 1 {
-                            held[key] = count - 1
-                            continue
-                        }
-                        held[key] = nil
-                    case .panic:
-                        held.removeAll()
-                    default:
-                        break
-                    }
-                    receive(event.message)
+                    if notes.passes(event.message) { receive(event.message) }
                 }
                 try await clock.sleep(until: start + .seconds(file.duration - offset), tolerance: .zero)
                 try Task.checkCancellation()

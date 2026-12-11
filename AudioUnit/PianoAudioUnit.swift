@@ -29,14 +29,25 @@ final class PianoAudioUnit: AUAudioUnit {
 
         let bundle = Bundle(for: PianoAUFactory.self)
         let controls = PianoParameter.allCases.map { control in
-            let isSlope = control == .filterSlope
             let unit: AudioUnitParameterUnit
             switch control {
-            case .filterSlope: unit = .indexed
+            case .filterSlope, .concertGrand, .temperament: unit = .indexed
+            case .referencePitch: unit = .hertz
+            case .stringDetune: unit = .cents
             case .roomDecay: unit = .seconds
             case .eqBass, .eqMid, .eqHigh: unit = .decibels
             case .minimumVelocity, .maximumVelocity: unit = .generic
             default: unit = .percent
+            }
+            let valueStrings: [String]?
+            switch control {
+            case .filterSlope: valueStrings = ["12 dB/oct", "24 dB/oct"]
+            case .concertGrand: valueStrings = ConcertGrand.allCases.map(\.name)
+            case .temperament:
+                valueStrings = PianoTemperament.allCases.map {
+                    NSLocalizedString($0.title, bundle: bundle, comment: "")
+                }
+            default: valueStrings = nil
             }
             let parameter = AUParameterTree.createParameter(
                 withIdentifier: control.identifier,
@@ -44,7 +55,7 @@ final class PianoAudioUnit: AUAudioUnit {
                 address: AUParameterAddress(control.rawValue), min: control.displayRange.lowerBound,
                 max: control.displayRange.upperBound, unit: unit,
                 unitName: nil, flags: [.flag_IsReadable, .flag_IsWritable],
-                valueStrings: isSlope ? ["12 dB/oct", "24 dB/oct"] : nil, dependentParameters: nil
+                valueStrings: valueStrings, dependentParameters: nil
             )
             parameter.value = control.displayed(Float(control.defaultPercent))
             return parameter

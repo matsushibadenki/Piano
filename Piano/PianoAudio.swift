@@ -69,6 +69,10 @@ final class PianoAudio: ObservableObject {
     func setParameter(_ parameter: PianoParameter, percent: Int) {
         worker.parameters.set(parameter, Float(percent))
     }
+
+    func applyTone(_ tone: PianoToneSettings) {
+        worker.applyTone(tone)
+    }
 }
 
 /// Serializes engine and session lifecycle work away from the UI and render threads.
@@ -84,6 +88,18 @@ private final class AudioEngineWorker: @unchecked Sendable {
     }
     let parameters = PianoParameters()
     let meter = OutputMeter()
+    private let toneAccess = Mutex(())
+
+    func applyTone(_ tone: PianoToneSettings) {
+        toneAccess.withLock { _ in
+            for parameter in PianoParameter.allCases {
+                parameters.set(parameter, Float(tone[parameter]))
+            }
+            for note in PianoParameters.notes {
+                parameters.setKeyLevel(note, db: tone.keyLevel(note))
+            }
+        }
+    }
 
     func start(events: PianoEventQueue, damper: Float, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         lifecycle.async {
@@ -133,15 +149,19 @@ private final class AudioEngineWorker: @unchecked Sendable {
         let model = PianoModel(sampleRate: format.sampleRate)
         model.sustain(damper)
         let meterDecayPerFrame = -1.0 / (0.30 * format.sampleRate)
-        let source = AVAudioSourceNode(format: format) { [parameters, meter] _, _, count, data in
+        let source = AVAudioSourceNode(format: format) { [weak self, parameters, meter] _, _, count, data in
             let buffers = UnsafeMutableAudioBufferListPointer(data)
             guard buffers.count == 2,
                   let left = buffers[0].mData?.assumingMemoryBound(to: Float.self),
                   let right = buffers[1].mData?.assumingMemoryBound(to: Float.self) else {
                 return kAudio_ParamError
             }
-            parameters.apply(to: model)
-            events.drain { $0.apply(to: model, parameters: parameters) }
+            // A simultaneous A/B change waits for a buffer boundary. The
+            // render callback continues with the current tone if it is busy.
+            _ = self?.toneAccess.withLockIfAvailable { _ in
+                parameters.apply(to: model)
+                events.drain { $0.apply(to: model, keyLevel: parameters.keyLevel) }
+            }
             model.render(left, right, frames: count)
             meter.measure(left: left, right: right, frames: count, falloff: Float(exp(Double(count) * meterDecayPerFrame)))
             return noErr
@@ -154,10 +174,10 @@ private final class AudioEngineWorker: @unchecked Sendable {
     }
 }
 
-private extension PianoEvent {
-    func apply(to model: PianoModel, parameters: PianoParameters) {
+extension PianoEvent {
+    func apply(to model: PianoModel, keyLevel: (Int) -> Float) {
         switch self {
-        case let .noteOn(note, velocity, soft): model.noteOn(note, velocity: velocity, soft: soft, levelDB: parameters.keyLevel(note))
+        case let .noteOn(note, velocity, soft): model.noteOn(note, velocity: velocity, soft: soft, levelDB: keyLevel(note))
         case let .noteOff(note, velocity): model.noteOff(note, velocity: velocity)
         case let .damper(position): model.sustain(position)
         case let .softPedal(down): model.softPedal(down)

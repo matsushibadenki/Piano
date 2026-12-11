@@ -31,7 +31,9 @@
 //! tried: it costs less for a single chord, but 30 to 40 % more on real
 //! pieces, where most banks hold several sounding keys.)
 
+use crate::damper::FeltBank;
 use crate::design::*;
+use crate::duplex::Resonators;
 use crate::simd::F4;
 use crate::voice::Voice;
 
@@ -63,20 +65,32 @@ pub struct Acc {
     pub s: [[F4; NZONES]; CHUNK],
     /// Longitudinal string force on the bridge points [N].
     pub fl: [[f64; NZONES]; CHUNK],
+    /// Felt contact transmitted to the case, summed over sounding hammers.
+    pub felt: [f32; CHUNK],
+    pub stops: [f32; CHUNK],
+    /// Drive for the stereo radiation of closing damper felt.
+    pub damper_rub: [[F4; 2]; CHUNK],
     /// Direct radiation of the strings (left, right) and the strings' tone
     /// as fed to the room.
     pub out: [[F4; 3]; CHUNK],
+    pub duplex: [[F4; 2]; CHUNK],
 }
 
 impl Acc {
     pub fn new() -> Acc {
-        Acc { s: [[F4::zero(); NZONES]; CHUNK], fl: [[0.0; NZONES]; CHUNK], out: [[F4::zero(); 3]; CHUNK] }
+        Acc { s: [[F4::zero(); NZONES]; CHUNK], fl: [[0.0; NZONES]; CHUNK],
+            felt: [0.0; CHUNK], stops: [0.0; CHUNK], out: [[F4::zero(); 3]; CHUNK],
+            duplex: [[F4::zero(); 2]; CHUNK], damper_rub: [[F4::zero(); 2]; CHUNK] }
     }
 
     pub fn clear(&mut self, len: usize) {
         self.s[..len].fill([F4::zero(); NZONES]);
         self.fl[..len].fill([0.0; NZONES]);
+        self.felt[..len].fill(0.0);
+        self.stops[..len].fill(0.0);
+        self.damper_rub[..len].fill([F4::zero(); 2]);
         self.out[..len].fill([F4::zero(); 3]);
+        self.duplex[..len].fill([F4::zero(); 2]);
     }
 }
 
@@ -99,8 +113,47 @@ pub struct StringDesign {
     pub loss_p: f64,
     /// Tuning allpass.
     pub eta: f64,
+    /// Bridge delay (including the allpass) and angular frequency at each end
+    /// of the fine detune knob, calculated for this dispersion design.
+    pub trim_delay: [f64; 2],
+    pub trim_omega: [f64; 2],
     /// Projection of the bridge velocity on this string / polarisation.
     pub w: f64,
+}
+
+impl StringDesign {
+    pub(crate) fn bridge_tuning(&self, trim: f64) -> (usize, f64) {
+        if trim == 0.0 || self.trim_omega[0] == self.trim_omega[1] {
+            return (self.nr, self.eta);
+        }
+        let between = |[a, b]: [f64; 2]| a + (b - a) * trim;
+        let delay = between(self.trim_delay);
+        let nr = (delay - 0.5).floor().max(1.0);
+        (nr as usize, fractional_tuning(delay - nr, between(self.trim_omega)))
+    }
+
+    fn tuned_loop(&self, pitch: f64, trim: f64, front: EndReflection) -> LoopDesign {
+        if pitch == 1.0 {
+            let (nr, eta) = self.bridge_tuning(trim);
+            return LoopDesign { nl: self.nl, nr, eta };
+        }
+
+        let [base, detuned] = self.trim_omega;
+        let omega = base * pitch * (detuned / base).powf(trim);
+        let (sin, cos) = omega.sin_cos();
+        let (sin2, cos2) = (2.0 * omega).sin_cos();
+        let mut phase = self.m_ap as f64 * ap_phase(self.a_ap, omega);
+        for &[b0, b1] in &self.bq {
+            // Each all-pass numerator is the reversed denominator.
+            phase += 2.0 * omega - 2.0 * (b1 * sin + b0 * sin2).atan2(1.0 + b1 * cos + b0 * cos2);
+        }
+        phase += loss_phase(self.loss_p, omega) + front.phase(omega);
+        let delay = (std::f64::consts::TAU - phase) / omega;
+        let integer = (delay - 0.5).floor().max(2.0) as usize;
+        let nl = ((self.nl as f64 / pitch).round() as usize).clamp(1, integer - 1);
+        let eta = fractional_tuning(delay - integer as f64, omega);
+        LoopDesign { nl, nr: integer - nl, eta }
+    }
 }
 
 #[repr(C, align(64))]
@@ -111,6 +164,11 @@ pub struct Bank {
     nbq: usize,
     ap_a: [V; MAX_AP],
     ap_s: [V; MAX_AP],
+    front_low: V,
+    front_lp: K,
+    front_mix: K,
+    duplex: [Resonators; 2],
+    duplex_pan: [K; 2],
     bq0: [V; MAX_BQ],
     bq1: [V; MAX_BQ],
     bs1: [V; MAX_BQ],
@@ -120,6 +178,8 @@ pub struct Bank {
     loss_s: V,
     damper_low: V,
     damper_low_coefficient: K,
+    damper_felt: FeltBank,
+    damper_pan: [K; 2],
     eta: V,
     tension: K,
     tension_target: K,
@@ -132,6 +192,7 @@ pub struct Bank {
     dg_tgt: K,
     dg_coef: K,
     damper_close_coef: K,
+    dt: f64,
     decay: K,
     decay_target: K,
     z: K,
@@ -142,6 +203,9 @@ pub struct Bank {
     /// Left / right gain of the direct radiation.
     gl: K,
     gr: K,
+    /// Opposed motion at the outer pins of a two- or three-string unison.
+    rocking_gain: K,
+    rocking_state: K,
     e_acc: K,
     /// Coupling of the keys to the bridge zones `zb .. zb + ZSPAN`, and the
     /// values it was made from.
@@ -165,6 +229,7 @@ pub struct Bank {
     kap: [usize; KPB],
     kbq: [usize; KPB],
     kblk: [usize; KPB],
+    applied_tuning: [(f64, f64); KPB],
     /// Samples the bank may run ahead of the bridge.
     pub blk: usize,
     pub active: [bool; KPB],
@@ -251,6 +316,11 @@ impl Bank {
             nbq: 0,
             ap_a: [one; MAX_AP],
             ap_s: [zero; MAX_AP],
+            front_low: zero,
+            front_lp: F4::zero(),
+            front_mix: F4::zero(),
+            duplex: [Resonators::new(), Resonators::new()],
+            duplex_pan: [F4::zero(); 2],
             bq0: [one; MAX_BQ],
             bq1: [zero; MAX_BQ],
             bs1: [zero; MAX_BQ],
@@ -260,6 +330,8 @@ impl Bank {
             loss_s: zero,
             damper_low: zero,
             damper_low_coefficient: F4::zero(),
+            damper_felt: FeltBank::new(),
+            damper_pan: [F4::zero(); 2],
             eta: zero,
             tension: F4::zero(),
             tension_target: F4::zero(),
@@ -270,6 +342,7 @@ impl Bank {
             dg_tgt: F4::splat(1.0),
             dg_coef: F4::splat((1.0 - (-1.0 / (0.004 * fs)).exp()) as f32),
             damper_close_coef: F4::zero(),
+            dt: 1.0 / fs,
             decay: F4::splat(1.0),
             decay_target: F4::splat(1.0),
             z: F4::zero(),
@@ -279,6 +352,8 @@ impl Bank {
             lp_s: F4::zero(),
             gl: F4::zero(),
             gr: F4::zero(),
+            rocking_gain: F4::zero(),
+            rocking_state: F4::zero(),
             e_acc: F4::zero(),
             zb: 0,
             wz: [F4::zero(); ZSPAN],
@@ -292,6 +367,7 @@ impl Bank {
             kap: [0; KPB],
             kbq: [0; KPB],
             kblk: [CHUNK; KPB],
+            applied_tuning: [(1.0, 0.0); KPB],
             blk: CHUNK,
             active: [false; KPB],
             n_active: 0,
@@ -331,15 +407,64 @@ impl Bank {
             blk = blk.min(d.nr);
         }
         self.z.set(k, v.z as f32);
+        self.front_lp.set(k, (1.0 - v.front_reflection.pole) as f32);
+        self.front_mix.set(k, v.front_reflection.mix as f32);
+        for (resonator, design) in self.duplex.iter_mut().zip(v.duplex) {
+            resonator.set(k, design);
+        }
+        for (gain, pan) in self.duplex_pan.iter_mut().zip(v.pan) {
+            gain.set(k, pan as f32);
+        }
         self.hp_c.set(k, v.direct_hp_c as f32);
+        self.rocking_gain.set(k, (v.key.rocking_pickup * v.key.z) as f32);
         self.damper_low_coefficient.set(k, v.damper_low_coefficient);
+        self.damper_felt.install(k, &v.key, self.dt, v.damper_seated_loss);
+        let pan = 0.85 * (v.key.bridge_pos - 0.5);
+        self.damper_pan[0].set(k, (0.5 * (1.0 - pan)).sqrt() as f32);
+        self.damper_pan[1].set(k, (0.5 * (1.0 + pan)).sqrt() as f32);
         self.sync(k, v);
         self.clear_key(k);
+        self.applied_tuning[k] = (1.0, 0.0);
+        self.room = 0;
         // section counts and look-ahead of the bank as a whole
         (self.kap[k], self.kbq[k], self.kblk[k]) = (nap, nbq, blk);
         self.nap = self.kap.iter().copied().max().unwrap();
         self.nbq = self.kbq.iter().copied().max().unwrap();
         self.blk = self.kblk.iter().copied().min().unwrap().max(1);
+    }
+
+    pub(crate) fn tune_strings(&mut self, k: usize, voice: &Voice, pitch: f64, trim: f64) {
+        let trim = if voice.key.n_struck == 1 { 0.0 } else { trim };
+        let previous = self.applied_tuning[k];
+        if previous == (pitch, trim) {
+            return;
+        }
+        let strings = if voice.is_light { &voice.light } else { &voice.strings };
+        let mut shortest = CHUNK;
+        for (s, design) in strings.iter().enumerate() {
+            let LoopDesign { nl, nr, eta } = design.tuned_loop(pitch, trim, voice.front_reflection);
+            self.lines[2 * s].set_delay(k, nl);
+            self.lines[2 * s + 1].set_delay(k, nr);
+            self.eta[s].set(k, eta as f32);
+            shortest = shortest.min(nr);
+        }
+        self.kblk[k] = shortest;
+        self.blk = *self.kblk.iter().min().unwrap();
+        self.applied_tuning[k] = (pitch, trim);
+        self.room = 0;
+        if pitch != previous.0 {
+            let segments = crate::duplex::segments(&voice.key, 1.0 / self.dt, pitch);
+            for (resonator, segment) in self.duplex.iter_mut().zip(segments) {
+                resonator.set(k, segment);
+            }
+        }
+        if pitch != previous.0 || !self.active[k] {
+            self.clear_key(k);
+        }
+    }
+
+    pub(crate) fn pitch_matches(&self, k: usize, pitch: f64) -> bool {
+        self.applied_tuning[k].0 == pitch
     }
 
     /// Take over what the engine may have changed on the key since the last
@@ -384,6 +509,7 @@ impl Bank {
             }
         }
         for s in 0..MAX_STRINGS {
+            self.front_low[s].set(k, 0.0);
             for i in 0..MAX_AP {
                 self.ap_s[i][s].set(k, 0.0);
             }
@@ -397,6 +523,11 @@ impl Bank {
         }
         self.hp_s.set(k, 0.0);
         self.lp_s.set(k, 0.0);
+        self.rocking_state.set(k, 0.0);
+        self.damper_felt.clear(k);
+        for end in &mut self.duplex {
+            end.clear(k);
+        }
         self.e_acc.set(k, 0.0);
         self.dg.set(k, self.dg_tgt.get(k));
         self.tension.set(k, 0.0);
@@ -406,6 +537,10 @@ impl Bank {
         }
         // (the windows may have to move before the next sample)
         self.room = 0;
+    }
+
+    pub(crate) fn duplex_ringing(&self, key: usize) -> bool {
+        self.duplex.iter().any(|end| end.ringing(key))
     }
 
     /// Dispersion sections computed per string (first-order, second-order).
@@ -456,16 +591,16 @@ impl Bank {
 
     /// Samples `t0 .. t0 + n` of the chunk (`n <= blk`): string loops,
     /// hammers, and what the keys send to the bridge and radiate directly.
-    pub fn phase_a(&mut self, t0: usize, n: usize, voices: &mut [Voice], long_gain: f64, acc: &mut Acc) {
+    pub fn phase_a(&mut self, t0: usize, n: usize, voices: &mut [Voice], long_gain: f64, duplex_gain: f32, acc: &mut Acc) {
         debug_assert!(n <= self.blk && t0 + n <= CHUNK && voices.len() == KPB);
         if self.room < n as u32 {
             self.make_room(n as u32);
         }
         self.room -= n as u32;
         if self.ns == 2 {
-            self.run::<2>(t0, n, voices, long_gain, acc);
+            self.run::<2>(t0, n, voices, long_gain, duplex_gain, acc);
         } else {
-            self.run::<3>(t0, n, voices, long_gain, acc);
+            self.run::<3>(t0, n, voices, long_gain, duplex_gain, acc);
         }
         self.pos = self.pos.wrapping_add(n as u32);
         self.b_done = t0;
@@ -474,10 +609,12 @@ impl Bank {
 
     /// `phase_a` for a bank with `NS` strings per key.
     #[inline(always)]
-    fn run<const NS: usize>(&mut self, t0: usize, n: usize, voices: &mut [Voice], long_gain: f64, acc: &mut Acc) {
+    fn run<const NS: usize>(&mut self, t0: usize, n: usize, voices: &mut [Voice], long_gain: f64, duplex_gain: f32, acc: &mut Acc) {
         let (nap, nbq) = (self.nap, self.nbq);
-        let mut hammers = voices.iter().any(|v| v.hammer.active);
+        let mut hammers = voices.iter().any(Voice::hammer_moving);
         let longs = self.long_on.iter().any(|&b| b);
+        let shaped_felt = self.damper_felt.has_contact_model();
+        let closing_felt = shaped_felt && (self.dg - self.dg_tgt).to_array().iter().any(|&gap| gap > 1e-4);
         // value index of the row written in the first sample, per line group
         let rows: [usize; 6] = std::array::from_fn(|g| self.lines[g].row(self.pos));
         for i in 0..n {
@@ -493,7 +630,9 @@ impl Bank {
                 unsafe {
                     let (pl, pr) = (buf.add(rows[2 * s] + KPB * i) as *const f32, buf.add(rows[2 * s + 1] + KPB * i) as *const f32);
                     x[s] = F4::gather(std::array::from_fn(|k| pr.offset(lr.off[k] as isize)));
-                    a[s] = -F4::gather(std::array::from_fn(|k| pl.offset(ll.off[k] as isize)));
+                    let incident = F4::gather(std::array::from_fn(|k| pl.offset(ll.off[k] as isize)));
+                    self.front_low[s] += self.front_lp * (incident - self.front_low[s]);
+                    a[s] = -(incident + self.front_mix * (self.front_low[s] - incident));
                 }
             }
             // dispersion
@@ -517,14 +656,17 @@ impl Bank {
                 }
             }
             // loss, tuning, reflection at the bridge end, damper
-            self.dg += (self.dg_tgt - self.dg) * self.damper_close_coef;
+            let lift_step = (self.dg_tgt - self.dg) * self.damper_close_coef;
+            self.dg += lift_step;
             self.decay += (self.decay_target - self.decay) * self.dg_coef;
             self.tension += (self.tension_target - self.tension) * self.dg_coef;
             // Felt contact takes more energy from the upper partials.
             // Blend with a low-pass wave inside the loop, using the same
             // smoothed contact as the broadband damping. Lift clears the
             // spectral loss without having to restart the filter history.
-            let felt_mix = (F4::splat(1.0) - self.dg) * F4::splat(0.8);
+            let contact = shaped_felt.then(|| self.damper_felt.contact(self.dg));
+            let mut rub = F4::zero();
+            let one = F4::splat(1.0);
             let mut b = [F4::zero(); NS];
             for s in 0..NS {
                 let ls = self.loss_g[s] * self.decay * x[s] + self.loss_p[s] * self.loss_s[s];
@@ -538,7 +680,24 @@ impl Bank {
                 self.frac_s[s] = ls - tuned * y;
                 let low = &mut self.damper_low[s];
                 *low += (y - *low) * self.damper_low_coefficient;
-                b[s] = -((y + felt_mix * (*low - y)) * self.dg);
+                let gain = match contact {
+                    Some(contact) => {
+                        let loss = self.damper_felt.loss(s, y, contact);
+                        if closing_felt {
+                            rub += loss * y.max(-y);
+                        }
+                        one - loss
+                    }
+                    None => self.dg,
+                };
+                let felt_mix = (one - gain) * F4::splat(0.8);
+                b[s] = -((y + felt_mix * (*low - y)) * gain);
+            }
+            if closing_felt {
+                let friction = rub * self.damper_felt.closing_speed(-lift_step, (1.0 / self.dt) as f32);
+                for (drive, pan) in acc.damper_rub[t].iter_mut().zip(self.damper_pan) {
+                    *drive += friction * pan;
+                }
             }
             // hammers
             let mut f = [F4::zero(); NS];
@@ -550,16 +709,18 @@ impl Bank {
                 }
                 hammers = false;
                 for (k, v) in voices.iter_mut().enumerate() {
-                    if v.hammer.active {
-                        v.hammer_step(k, &aa, &ba, &mut fa);
-                        hammers = true;
+                    if v.hammer_moving() {
+                        let (felt, stops) = v.hammer_step(k, &aa, &ba, &mut fa);
+                        acc.felt[t] += felt;
+                        acc.stops[t] += stops;
+                        hammers |= v.hammer_moving();
                     }
                 }
                 for s in 0..NS {
                     f[s] = F4::from_slice(&fa[s * KPB..]);
                 }
             }
-            let (mut xk, mut en) = (F4::zero(), F4::zero());
+            let (mut xk, mut en, mut front) = (F4::zero(), F4::zero(), F4::zero());
             for s in 0..NS {
                 let tb = a[s] + f[s];
                 // SAFETY: as above
@@ -570,6 +731,7 @@ impl Bank {
                 }
                 // per key: bridge wave, energy
                 xk += self.w[s] * tb;
+                front -= self.w[s] * a[s];
                 en += tb * tb;
             }
             let xk = xk * self.z;
@@ -581,10 +743,29 @@ impl Bank {
             out[0] += self.gl * self.lp_s;
             out[1] += self.gr * self.lp_s;
             out[2] += self.lp_s;
+            // Banks group keys with the same string count on this scale.
+            // Single wound strings have zero pickup, including their second
+            // polarization. Common-mode motion already drives the board.
+            let difference = (a[0] + f[0]) - (a[NS - 1] + f[NS - 1]);
+            self.rocking_state += self.lp_c * (self.rocking_gain * difference - self.rocking_state);
+            out[0] += self.rocking_state;
+            out[1] -= self.rocking_state * F4::splat(0.65);
+            let front = self.duplex[0].step(front * self.z);
+            let rear = self.duplex[1].step(xk);
+            // Convert the normalized segment velocity to the same pickup
+            // scale as the bright part of the bridge radiation. Keep the
+            // force fed back to the bridge separately bounded.
+            let ring = F4::splat(duplex_gain) * (F4::splat(3.4) * front + F4::splat(2.7) * rear);
+            for (output, pan) in acc.duplex[t].iter_mut().zip(self.duplex_pan) {
+                *output += pan * ring;
+            }
+            // A small fraction of the rear afterlength acts back through
+            // the bridge. The front segment is picked up on the capo side.
+            let bridge_wave = xk + F4::splat(0.019 * duplex_gain) * rear;
             // (keys at rest send nothing: their waves are zero)
             let sz = &mut acc.s[t][self.zb..self.zb + ZSPAN];
             for j in 0..ZSPAN {
-                sz[j] += self.wz[j] * xk;
+                sz[j] += self.wz[j] * bridge_wave;
             }
             self.xk[t] = xk.to_array();
             if longs {

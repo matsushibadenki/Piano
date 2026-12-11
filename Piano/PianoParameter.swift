@@ -5,6 +5,48 @@ func noteName(_ note: Int) -> String {
     return "\(names[note % 12])\(note / 12 - 1)"
 }
 
+enum ConcertGrand: Int, CaseIterable {
+    case f1, cfx, modelD, d282
+
+    var name: String {
+        switch self {
+        case .f1: "F1"
+        case .cfx: "Yamaha CFX"
+        case .modelD: "Steinway D-274"
+        case .d282: "C. Bechstein D-282"
+        }
+    }
+
+    var model: String {
+        switch self {
+        case .f1: "F1"
+        case .cfx: "CFX"
+        case .modelD: "D-274"
+        case .d282: "D-282"
+        }
+    }
+}
+
+enum PianoTemperament: Int, CaseIterable {
+    case equal, justC, pythagoreanC
+
+    var title: String {
+        switch self {
+        case .equal: "Equal temperament"
+        case .justC: "Just intonation (C)"
+        case .pythagoreanC: "Pythagorean tuning (C)"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .equal: "Equal"
+        case .justC: "Just C"
+        case .pythagoreanC: "Pyth. C"
+        }
+    }
+}
+
 enum PianoParameter: UInt32, CaseIterable {
     case reverb = 0
     case body = 1
@@ -40,6 +82,13 @@ enum PianoParameter: UInt32, CaseIterable {
     case eqBass = 31
     case eqMid = 32
     case eqHigh = 33
+    case concertGrand = 34
+    case stringDetune = 35
+    case warmth = 36
+    case referencePitch = 37
+    case stretchTuning = 38
+    case temperament = 39
+    case attackGrain = 40
 
     var identifier: String {
         switch self {
@@ -51,12 +100,13 @@ enum PianoParameter: UInt32, CaseIterable {
 
     var defaultPercent: Int {
         switch self {
-        case .pedalStart, .minimumVelocity, .audience: 0
+        case .pedalStart, .minimumVelocity, .audience, .concertGrand, .stringDetune, .temperament: 0
         case .pedalFull, .maximumVelocity: 100
         case .roomDecay: 25
         case .reverb: 30
         case .body: 45
-        case .lidReflection: 35
+        case .lidReflection, .warmth: 35
+        case .attackGrain: 40
         case .cabinetResonance: 12
         case .duplexResonance: 26
         case .pedalNoise: 25
@@ -71,8 +121,11 @@ enum PianoParameter: UInt32, CaseIterable {
         case .body: "Soundboard body"
         case .hammer: "Hammer"
         case .brightness: "Brightness"
+        case .warmth: "Warmth"
+        case .attackGrain: "Attack grain"
         case .decay: "Decay"
         case .unison: "Unison"
+        case .stringDetune: "String detune"
         case .inharmonicity: "Inharmonicity"
         case .resonance: "Resonance"
         case .volume: "Volume"
@@ -101,12 +154,16 @@ enum PianoParameter: UInt32, CaseIterable {
         case .eqBass: "Low EQ"
         case .eqMid: "Mid EQ"
         case .eqHigh: "High EQ"
+        case .concertGrand: "Concert voicing"
+        case .referencePitch: "A4 reference pitch"
+        case .stretchTuning: "Stretch tuning"
+        case .temperament: "Temperament"
         }
     }
 
     var step: Int {
         switch self {
-        case .unison, .inharmonicity, .lidOpening: 50
+        case .unison, .inharmonicity, .lidOpening, .temperament: 50
         case .filterSlope: 100
         default: 1
         }
@@ -114,6 +171,7 @@ enum PianoParameter: UInt32, CaseIterable {
 
     func boundedPercent(_ percent: Float) -> Float {
         let clamped = min(100, max(0, percent))
+        if self == .concertGrand { return normalized(displayed(clamped).rounded()) }
         guard step > 1 else { return clamped }
         let interval = Float(step)
         return (clamped / interval).rounded() * interval
@@ -125,12 +183,16 @@ enum PianoParameter: UInt32, CaseIterable {
         case .touchCurve: -100...100
         case .pedalStart: 0...49
         case .pedalFull: 51...100
-        case .stereoWidth: 0...200
+        case .stereoWidth, .stretchTuning: 0...200
         case .minimumVelocity: 1...63
         case .maximumVelocity: 65...127
         case .roomDecay: 0.25...3.25
         case .eqBass, .eqMid, .eqHigh: -6...6
         case .filterSlope: 0...1
+        case .concertGrand: 0...3
+        case .stringDetune: 0...10
+        case .referencePitch: 415...465
+        case .temperament: 0...2
         default: 0...100
         }
     }

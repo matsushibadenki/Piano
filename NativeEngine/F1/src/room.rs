@@ -3,16 +3,16 @@
 //! field. Nothing here is recorded; the direct sound bypasses this module, so
 //! it adds no latency.
 
+use crate::acoustics::{direct_origin, distance, AIR_SPEED, BOARD_SOURCES, LISTENER_EARS};
 use crate::bank::CHUNK;
 use crate::simd::axpy;
 
-const C_AIR: f64 = 343.0;
-/// Room size [m] and amplitude reflection coefficient of the surfaces.
-const ROOM: (f64, f64, f64) = (9.6, 7.1, 3.9);
-const BETA: f64 = 0.82;
-/// Source (centre of the soundboard) and the two microphones.
-const SRC: (f64, f64, f64) = (4.1, 3.3, 1.0);
-const MICS: [(f64, f64, f64); 2] = [(3.73, 3.2, 1.75), (4.47, 3.2, 1.75)];
+const ROOM: [f64; 3] = [9.6, 7.1, 3.9];
+/// Amplitude reflection coefficients for the low and high face of each axis.
+const SURFACES: [[f64; 2]; 3] = [[0.80, 0.82], [0.78, 0.84], [0.67, 0.76]];
+const PIANO_ORIGIN: [f64; 3] = [4.14, 2.64, 0.96];
+/// Nominal distance used to scale early reflection gains for the dry pickup.
+const EARLY_REFERENCE: f64 = 0.86;
 /// Reverberation time at low / high (4 kHz) frequencies [s].
 const T60_LO: f64 = 1.0;
 const T60_HI: f64 = 0.6;
@@ -23,13 +23,19 @@ const NL: usize = 8;
 pub const NF: usize = 4;
 const LINE_MS: [f64; NL] = [29.7, 34.3, 39.1, 43.9, 50.3, 56.9, 63.7, 71.3];
 
+struct Reflection {
+    delay: usize,
+    gains: [f32; 2],
+    direction: usize,
+}
+
 pub struct Room {
     /// One delay line per radiation direction of the piano.
     bufs: [Vec<f32>; NF],
     mask: usize,
     wpos: usize,
-    /// (delay, gain, direction) of each reflection, per microphone.
-    taps: [Vec<(usize, f32, usize)>; 2],
+    /// Reflection paths per seat and ear.
+    taps: [[Vec<Reflection>; 2]; 2],
     er_c: f32,
     er_s: [f32; 2],
     pre: usize,
@@ -40,8 +46,8 @@ pub struct Room {
     b: [f32; NL],
     lp: [f32; NL],
     late_gain: f32,
-    peak: f32,
-    count: u32,
+    quiet_hold: usize,
+    tail: usize,
     pub quiet: bool,
 }
 
@@ -63,32 +69,15 @@ impl Room {
     }
 
     fn build(fs: f64) -> Room {
-        // image sources up to second order
-        let mut taps: [Vec<(usize, f32, usize)>; 2] = [vec![], vec![]];
-        for (c, mic) in MICS.iter().enumerate() {
-            let d0 = dist(SRC, *mic);
-            for ix in -2i32..=2 {
-                for iy in -2i32..=2 {
-                    for iz in -2i32..=2 {
-                        let order = ix.abs() + iy.abs() + iz.abs();
-                        if order == 0 || order > 2 {
-                            continue;
-                        }
-                        let img = (image(SRC.0, ROOM.0, ix), image(SRC.1, ROOM.1, iy), image(SRC.2, ROOM.2, iz));
-                        let d = dist(img, *mic);
-                        let gain = d0 / d * BETA.powi(order);
-                        let delay = ((d - d0) / C_AIR * fs).round() as usize;
-                        // each image sees the piano from another side
-                        let dir = ((ix * 7 + iy * 3 + iz * 5).rem_euclid(NF as i32)) as usize;
-                        taps[c].push((delay.max(1), gain as f32, dir));
-                    }
-                }
-            }
-        }
-        let max_delay = taps.iter().flatten().map(|t| t.0).max().unwrap();
+        let taps = std::array::from_fn(|seat| build_reflections(fs, seat));
+        let max_delay = taps.iter().flatten().flatten().map(|tap| tap.delay + 1).max().unwrap();
         // (a chunk is written before its reflections are read)
         let size = (max_delay + CHUNK + 2).next_power_of_two();
         let lines = LINE_MS.map(|ms| vec![0.0; ((ms * 0.001 * fs).round() as usize) | 1]);
+        let pre = (0.012 * fs) as usize;
+        // Keep rendering across gaps between arrivals, including input that
+        // has entered the longest feedback line but has yet to be heard.
+        let quiet_hold = max_delay.max(pre + lines.iter().map(Vec::len).max().unwrap()) + CHUNK;
         let mut room = Room {
             bufs: std::array::from_fn(|_| vec![0.0; size]),
             mask: size - 1,
@@ -96,7 +85,7 @@ impl Room {
             taps,
             er_c: (-2.0 * std::f64::consts::PI * 7000.0 / fs).exp() as f32,
             er_s: [0.0; 2],
-            pre: ((0.012 * fs) as usize).min(size - 1),
+            pre,
             lines,
             pos: [0; NL],
             fs,
@@ -104,8 +93,8 @@ impl Room {
             b: [0.0; NL],
             lp: [0.0; NL],
             late_gain: 1.0,
-            peak: 0.0,
-            count: 0,
+            quiet_hold,
+            tail: 0,
             quiet: true,
         };
         room.set_decay(T60_LO);
@@ -135,8 +124,9 @@ impl Room {
         }
         self.lp = [0.0; NL];
         self.er_s = [0.0; 2];
-        self.peak = 0.0;
-        self.count = 0;
+        self.wpos = 0;
+        self.pos = [0; NL];
+        self.tail = 0;
         self.quiet = true;
     }
 
@@ -176,11 +166,12 @@ impl Room {
         (l, r)
     }
 
-    /// `x`: `n` samples of the piano's sound in `NF` directions. Writes the
-    /// room's contribution (reflections + reverberation) to the two
-    /// microphone signals at full amount to `wl` / `wr`.
-    pub fn process(&mut self, x: &[[f32; CHUNK]; NF], n: usize, wl: &mut [f32; CHUNK], wr: &mut [f32; CHUNK]) {
+    /// Write the room's contribution from the directional feeds to both ears.
+    /// `audience` crossfades the early paths between the two listener positions.
+    pub fn process(&mut self, x: &[[f32; CHUNK]; NF], n: usize, audience: f32,
+        wl: &mut [f32; CHUNK], wr: &mut [f32; CHUNK]) {
         let (w, size) = (self.wpos, self.mask + 1);
+        let audience = audience.clamp(0.0, 1.0);
         let first = n.min(size - w);
         for d in 0..NF {
             self.bufs[d][w..w + first].copy_from_slice(&x[d][..first]);
@@ -188,43 +179,88 @@ impl Room {
         }
         // early reflections
         let mut er = [[0.0f32; CHUNK]; 2];
-        for c in 0..2 {
-            for &(d, g, dir) in self.taps[c].iter() {
-                let buf = &self.bufs[dir];
-                let start = (w + size - d) & self.mask;
-                let first = n.min(size - start);
-                axpy(&mut er[c][..first], g, &buf[start..start + first]);
-                axpy(&mut er[c][first..n], g, &buf[..n - first]);
+        for (paths, blend) in self.taps.iter().zip([1.0 - audience, audience]) {
+            if blend == 0.0 {
+                continue;
             }
-            let mut s = self.er_s[c];
-            for y in er[c][..n].iter_mut() {
+            for (output, paths) in er.iter_mut().zip(paths) {
+                for tap in paths {
+                    let buf = &self.bufs[tap.direction];
+                    for (extra, gain) in tap.gains.into_iter().enumerate() {
+                        let start = (w + size - tap.delay - extra) & self.mask;
+                        let first = n.min(size - start);
+                        axpy(&mut output[..first], blend * gain, &buf[start..start + first]);
+                        axpy(&mut output[first..n], blend * gain, &buf[..n - first]);
+                    }
+                }
+            }
+        }
+        for (channel, state) in er.iter_mut().zip(&mut self.er_s) {
+            let mut s = *state;
+            for y in channel[..n].iter_mut() {
                 s = *y + self.er_c * (s - *y);
                 *y = s;
             }
-            self.er_s[c] = s;
+            *state = s;
         }
         // reverberation
-        let mut peak = self.peak;
+        let late_gain = self.late_gain * (1.0 + 0.36 * audience);
+        let mut peak = 0.0_f32;
         for t in 0..n {
             let p = (w + t + size - self.pre) & self.mask;
             let (ll, lr) = self.late(std::array::from_fn(|d| self.bufs[d][p]));
-            wl[t] = er[0][t] + self.late_gain * ll;
-            wr[t] = er[1][t] + self.late_gain * lr;
+            wl[t] = er[0][t] + late_gain * ll;
+            wr[t] = er[1][t] + late_gain * lr;
             peak = peak.max(wl[t].abs()).max(wr[t].abs());
         }
         self.wpos = (w + n) & self.mask;
-        self.peak = peak;
-        self.count += n as u32;
-        if self.count >= 1024 {
-            self.quiet = self.peak < 1.0e-7;
-            self.peak = 0.0;
-            self.count = 0;
+        if peak > 1e-7 || x.iter().any(|feed| feed[..n].iter().any(|v| v.abs() > 1e-7)) {
+            self.tail = self.quiet_hold;
+        } else {
+            self.tail = self.tail.saturating_sub(n);
         }
+        self.quiet = self.tail == 0;
     }
 }
 
-fn dist(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
-    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2) + (a.2 - b.2).powi(2)).sqrt()
+fn build_reflections(fs: f64, seat: usize) -> [Vec<Reflection>; 2] {
+    let into_room = |point: [f64; 3]| std::array::from_fn(|axis| point[axis] + PIANO_ORIGIN[axis]);
+    let source = into_room(BOARD_SOURCES[1]);
+    // Use the same time origin as the cabinet and lid paths for this seat.
+    let direct = direct_origin(seat);
+    LISTENER_EARS[seat].map(|ear| {
+        let listener = into_room(ear);
+        let mut paths = Vec::with_capacity(24);
+        for x in -2i32..=2 {
+            for y in -2i32..=2 {
+                for z in -2i32..=2 {
+                    let order = x.abs() + y.abs() + z.abs();
+                    if !(1..=2).contains(&order) {
+                        continue;
+                    }
+                    let indices = [x, y, z];
+                    let point = std::array::from_fn(|axis| image(source[axis], ROOM[axis], indices[axis]));
+                    let length = distance(point, listener);
+                    let samples = ((length - direct) * fs / AIR_SPEED).max(1.0);
+                    let gain = (EARLY_REFERENCE / length) * indices.iter().zip(SURFACES)
+                        .map(|(&index, [low, high])| match index {
+                            -2 | 2 => low * high,
+                            -1 => low,
+                            1 => high,
+                            _ => 1.0,
+                        }).product::<f64>();
+                    let fraction = samples.fract();
+                    paths.push(Reflection {
+                        delay: samples as usize,
+                        gains: [(gain * (1.0 - fraction)) as f32, (gain * fraction) as f32],
+                        // Keep using the soundboard's existing directional feeds.
+                        direction: (7 * x + 3 * y + 5 * z).rem_euclid(NF as i32) as usize,
+                    });
+                }
+            }
+        }
+        paths
+    })
 }
 
 /// Coordinate of the image source of order `i` along one axis of length `len`.
@@ -254,5 +290,49 @@ mod tests {
             energy
         };
         assert!(tail(2.5) > 100.0 * tail(0.5));
+    }
+
+    #[test]
+    fn listener_positions_change_early_arrivals_and_blend_into_one_tail() {
+        for fs in [44_100.0, 48_000.0, 96_000.0] {
+            let mut room = Room::build(fs);
+            let mut impulse = |seat| {
+                room.reset();
+                let frames = (0.15 * fs) as usize;
+                let mut response = Vec::with_capacity(frames);
+                let input = std::array::from_fn(|feed| {
+                    let mut signal = [0.0; CHUNK];
+                    signal[0] = 1.0 - 0.13 * feed as f32;
+                    signal
+                });
+                let zero = [[0.0; CHUNK]; NF];
+                for offset in (0..frames).step_by(CHUNK) {
+                    let len = CHUNK.min(frames - offset);
+                    let (mut left, mut right) = ([0.0; CHUNK], [0.0; CHUNK]);
+                    room.process(if offset == 0 { &input } else { &zero }, len, seat, &mut left, &mut right);
+                    assert!(!room.quiet);
+                    response.extend((0..len).map(|i| [left[i], right[i]]));
+                }
+                response
+            };
+            let player = impulse(0.0);
+            let audience = impulse(1.0);
+            let middle = impulse(0.5);
+            let onset = |samples: &[[f32; 2]]| {
+                samples.iter().position(|pair| pair.iter().any(|value| value.abs() > 1e-6)).unwrap()
+            };
+            let minimum_difference = (0.0009 * fs) as usize;
+            assert!(onset(&audience) + minimum_difference < onset(&player));
+            for response in [&player, &audience] {
+                assert!(response[..(0.019 * fs) as usize].iter().any(|[l, r]| (l - r).abs() > 1e-3));
+            }
+            for ((player, audience), blended) in player.iter().zip(audience).zip(middle) {
+                for ear in 0..2 {
+                    assert!((blended[ear] - 0.5 * (player[ear] + audience[ear])).abs() < 2e-6);
+                }
+            }
+            room.reset();
+            assert!(room.quiet);
+        }
     }
 }

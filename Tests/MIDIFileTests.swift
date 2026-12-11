@@ -1,6 +1,18 @@
 import XCTest
 
 final class MIDIFileTests: XCTestCase {
+    func testFileNoteGateKeepsOverlappingNotesHeldUntilTheirLastRelease() {
+        var notes = MIDIFile.NoteGate()
+        XCTAssertTrue(notes.passes(.press(channel: 0, note: 60, velocity: 75)))
+        XCTAssertTrue(notes.passes(.press(channel: 0, note: 60, velocity: 95)))
+        XCTAssertTrue(notes.passes(.press(channel: 1, note: 60, velocity: 80)))
+        XCTAssertTrue(notes.passes(.release(channel: 1, note: 60)))
+        XCTAssertFalse(notes.passes(.release(channel: 0, note: 60)))
+        XCTAssertTrue(notes.passes(.damper(54)))
+        XCTAssertTrue(notes.passes(.release(channel: 0, note: 60)))
+        XCTAssertTrue(notes.passes(.panic))
+    }
+
     func testTempoChangeAppliesToNoteDurationAndPedal() throws {
         let data = file(format: 1, tracks: [
             [0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,  // 120 BPM
