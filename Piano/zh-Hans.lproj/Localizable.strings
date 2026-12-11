@@ -73,6 +73,7 @@
 "Open tone preset" = "打开音色预设";
 "Load tone preset" = "载入音色预设";
 "Replace the tone settings in slot %@?" = "要替换 %@ 槽中的音色设置吗？";
+"Factory defaults" = "出厂默认设置";
 "Piano Preset %@" = "钢琴预设 %@";
 "Choose a tone preset saved by Piano." = "请选择由此钢琴应用保存的音色预设。";
 "The tone preset could not be saved." = "无法保存音色预设。";

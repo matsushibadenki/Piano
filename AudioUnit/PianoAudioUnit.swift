@@ -80,11 +80,56 @@ final class PianoAudioUnit: AUAudioUnit {
             return parameters.keyLevel(note)
         }
         parameterTree = tree
+        super.currentPreset = Self.factoryPreset(for: .f1)
     }
 
     override var inputBusses: AUAudioUnitBusArray { inputs }
     override var outputBusses: AUAudioUnitBusArray { outputs }
     override var channelCapabilities: [NSNumber]? { [0, 1, 0, 2] }
+
+    override var factoryPresets: [AUAudioUnitPreset]? {
+        ConcertGrand.allCases.map(Self.factoryPreset(for:))
+    }
+
+    override var supportsUserPresets: Bool { true }
+
+    override var currentPreset: AUAudioUnitPreset? {
+        get { super.currentPreset }
+        set {
+            guard let preset = newValue else {
+                super.currentPreset = nil
+                return
+            }
+            if preset.number < 0 {
+                guard let state = try? presetState(for: preset) else { return }
+                fullStateForDocument = state
+                super.currentPreset = preset
+                return
+            }
+            guard let voicing = ConcertGrand(rawValue: preset.number), let tree = parameterTree else { return }
+            applyFactoryPreset(voicing, to: tree)
+            super.currentPreset = Self.factoryPreset(for: voicing)
+        }
+    }
+
+    private static func factoryPreset(for voicing: ConcertGrand) -> AUAudioUnitPreset {
+        let preset = AUAudioUnitPreset()
+        preset.number = voicing.rawValue
+        preset.name = voicing == .f1
+            ? NSLocalizedString("Factory defaults", bundle: Bundle(for: PianoAUFactory.self), comment: "AUv3 reset preset")
+            : voicing.name
+        return preset
+    }
+
+    private func applyFactoryPreset(_ voicing: ConcertGrand, to tree: AUParameterTree) {
+        for control in PianoParameter.allCases {
+            let value = control == .concertGrand ? Float(voicing.rawValue) : control.displayed(Float(control.defaultPercent))
+            tree.parameter(withAddress: AUParameterAddress(control.rawValue))?.value = value
+        }
+        for note in PianoParameters.notes {
+            tree.parameter(withAddress: AUParameterAddress(PianoParameters.keyAddressBase + note))?.value = 0
+        }
+    }
 
     override func shouldChange(to format: AVAudioFormat, for bus: AUAudioUnitBus) -> Bool {
         bus === output && Self.supports(format)

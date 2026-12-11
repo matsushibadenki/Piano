@@ -73,6 +73,7 @@
 "Open tone preset" = "Open tone preset";
 "Load tone preset" = "Load tone preset";
 "Replace the tone settings in slot %@?" = "Replace the tone settings in slot %@?";
+"Factory defaults" = "Factory defaults";
 "Piano Preset %@" = "Piano Preset %@";
 "Choose a tone preset saved by Piano." = "Choose a tone preset saved by Piano.";
 "The tone preset could not be saved." = "The tone preset could not be saved.";

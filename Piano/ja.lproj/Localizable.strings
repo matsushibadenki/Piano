@@ -73,6 +73,7 @@
 "Open tone preset" = "音色プリセットを開く";
 "Load tone preset" = "音色プリセットを読み込む";
 "Replace the tone settings in slot %@?" = "スロット%@の音色設定を置き換えますか？";
+"Factory defaults" = "初期設定";
 "Piano Preset %@" = "ピアノプリセット %@";
 "Choose a tone preset saved by Piano." = "このアプリで保存した音色プリセットを選んでください。";
 "The tone preset could not be saved." = "音色プリセットを保存できませんでした。";

@@ -114,6 +114,8 @@ With a MIDI file or the built-in demo loaded, choose **Export WAV** from the mus
 
 The app embeds the **Piano: Physical Modeling F1** AUv3 instrument. On Mac, launch `Piano.app` once, then select the instrument on a software instrument track in an AUv3-compatible DAW. On iPhone and iPad, select it in an AUv3-compatible host. The plug-in supports mono or stereo output at 44.1–96 kHz and exposes the same sound controls to the host.
 
+In a host with AUv3 preset controls, choose **Factory defaults** to reset the instrument and all 88 key levels. The **Yamaha CFX**, **Steinway D-274**, and **C. Bechstein D-282** presets start from the same defaults with the corresponding concert voicing. Hosts that support AUv3 user presets can save the edited sound controls and per-key levels for reuse. [Apple AUv3 presets](https://developer.apple.com/documentation/audiotoolbox/incorporating-audio-effects-and-instruments)
+
 On Mac you can validate the registered instrument with:
 
 ```sh
@@ -170,6 +172,7 @@ Una corda shifts each string's contact toward less compacted felt, varying its s
 - 🟢 [Done] Offline 24-bit stereo WAV export for MIDI files and the built-in demo
 - 🟢 [Done] Persistent A/B comparison of standalone tone settings and per-key levels
 - 🟢 [Done] Named tone preset files with import and export on Mac, iPhone and iPad
+- 🟢 [Done] AUv3 factory reset, concert voicing presets, and user presets
 - 🟢 [Done] Adjustable key action, damper landing, and pedal response
 - 🟢 [Done] Reference-guided note release and half-pedal decay
 - 🟢 [Done] Register-specific damper felt with motion-dependent half-pedal contact
