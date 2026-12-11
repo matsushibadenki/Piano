@@ -7,6 +7,75 @@ struct MIDIFile: Sendable {
         let message: PianoMIDI
     }
 
+    struct PlaybackEvent: Sendable {
+        let time: TimeInterval
+        let event: PianoEvent
+    }
+
+    /// The notes that still need excitation at the start of a short pre-roll.
+    struct Resonance {
+        struct Note {
+            let time: TimeInterval
+            let velocity: Float
+            let soft: Bool
+            var release: Float?
+        }
+
+        var notes: [Int: Note] = [:]
+        var damper: Float = 0
+        var soft = false
+        var sostenuto = false
+        var captured: Set<Int> = []
+
+        var pressed: Set<Int> { Set(notes.keys.filter { notes[$0]?.release == nil }) }
+
+        mutating func apply(_ event: PlaybackEvent) {
+            switch event.event {
+            case let .noteOn(note, velocity, soft):
+                notes[note] = Note(time: event.time, velocity: velocity, soft: soft)
+            case let .noteOff(note, velocity):
+                if damper > 0 || captured.contains(note) { notes[note]?.release = velocity }
+                else { notes[note] = nil }
+            case let .damper(position):
+                damper = position
+                if position == 0 { discardSeatedNotes() }
+            case let .sostenuto(down, capture):
+                if down && !sostenuto && capture { captured = pressed }
+                sostenuto = down
+                if !down {
+                    captured.removeAll()
+                    if damper == 0 { discardSeatedNotes() }
+                }
+            case let .softPedal(down): soft = down
+            case .allOff: self = Resonance()
+            }
+        }
+
+        private mutating func discardSeatedNotes() {
+            notes = notes.filter { $0.value.release == nil || captured.contains($0.key) }
+        }
+
+        func seed(at time: TimeInterval, send: (PianoEvent) -> Void) {
+            if damper > 0 { send(.damper(damper)) }
+            if soft { send(.softPedal(true)) }
+            let sorted = notes.sorted { $0.key < $1.key }
+            func strike(_ note: Int, _ original: Note) {
+                // Attenuate notes older than the pre-roll using a register-
+                // dependent aftersound estimate. Recent attacks are replayed.
+                let decay = 1.2 + 8.0 * pow(Double(note - 21) / 87, 2)
+                let gain = pow(10.0, -decay * (time - original.time) / 32.0)
+                guard gain > 0.008 else { return }
+                send(.noteOn(note, velocity: original.velocity * Float(gain), soft: original.soft))
+            }
+            for (note, original) in sorted where captured.contains(note) { strike(note, original) }
+            if sostenuto { send(.sostenuto(true, capture: !captured.isEmpty)) }
+            for (note, original) in sorted where !captured.contains(note) { strike(note, original) }
+            for (note, original) in sorted {
+                if let release = original.release { send(.noteOff(note, velocity: release)) }
+            }
+        }
+    }
+
     /// Forward repeated attacks while keeping overlapping notes held until their last release.
     struct NoteGate {
         private var held: [Int: Int] = [:]
@@ -48,6 +117,7 @@ struct MIDIFile: Sendable {
 
     let name: String
     let events: [Event]
+    let playback: [PlaybackEvent]
     let duration: TimeInterval
     private let pedalChanges: [PedalChange]
 
@@ -98,7 +168,21 @@ struct MIDIFile: Sendable {
         self.name = name
         let ordered = events.sorted { $0.time < $1.time }
         self.events = ordered
-        self.duration = max(duration, ordered.last?.time ?? 0)
+        let end = max(duration, ordered.last?.time ?? 0)
+        self.duration = end
+        var performance = PianoPerformance()
+        var gate = NoteGate()
+        var playback: [PlaybackEvent] = []
+        for event in ordered {
+            try Task.checkCancellation()
+            if gate.passes(event.message) {
+                performance.receive(event.message, from: 0) {
+                    playback.append(PlaybackEvent(time: event.time, event: $0))
+                }
+            }
+        }
+        performance.disconnect(0) { playback.append(PlaybackEvent(time: end, event: $0)) }
+        self.playback = playback
         var pedals = Pedals()
         pedalChanges = ordered.compactMap { event in
             switch event.message {
@@ -114,6 +198,10 @@ struct MIDIFile: Sendable {
 
     func eventIndex(at time: TimeInterval) -> Int {
         firstIndex(at: time, in: events, timeOf: \.time)
+    }
+
+    func playbackIndex(at time: TimeInterval) -> Int {
+        firstIndex(at: time, in: playback, timeOf: \.time)
     }
 
     // Events exactly at the destination run in their original order during playback.

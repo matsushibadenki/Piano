@@ -165,6 +165,9 @@ struct PianoView: View {
                 tone = restored
                 audio.applyTone(tone.current)
             }
+            .onChange(of: performance.livePedals, initial: true) { _, pedals in
+                audio.setLivePedals(pedals)
+            }
             .onDisappear {
                 importTask?.cancel()
                 wavTask?.cancel()
@@ -270,7 +273,7 @@ struct PianoView: View {
 
     private func keyboard(layout: KeyboardLayout, showLabels: Bool, miniature: Bool = false) -> some View {
         KeyboardView(layout: layout,
-                     pressed: performance.pressed,
+                     pressed: performance.pressed.union(filePlayer.pressed),
                      showLabels: showLabels, miniature: miniature,
                      onTouches: { performance.updateTouches($0, send: audio.send) },
                      onAccessibilityPlay: playAccessibleNote)
@@ -594,6 +597,11 @@ struct PianoView: View {
             let total = playbackTime(file.duration)
             HStack(spacing: 8) {
                 Text(verbatim: elapsed).accessibilityHidden(true)
+                if filePlayer.preparing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel(Text("Preparing playback"))
+                }
                 Slider(value: Binding(
                     get: { position },
                     set: { value in
@@ -631,7 +639,7 @@ struct PianoView: View {
     }
 
     private func seek(_ file: MIDIFile, to time: TimeInterval) {
-        filePlayer.seek(file, to: time, release: releaseFileInput,
+        filePlayer.seek(file, to: time, release: stopFileSound, prepare: prepareFile,
                         receive: receiveFileEvent, finished: releaseFileInput)
     }
 
@@ -706,7 +714,7 @@ struct PianoView: View {
             stopFilePlayback()
             midiFile = demo
             isSoundTest = true
-            filePlayer.play(demo, receive: receiveFileEvent, finished: releaseFileInput)
+            filePlayer.play(demo, prepare: prepareFile, receive: receiveFileEvent, finished: releaseFileInput)
         }
         .disabled(!audio.ready)
         .help(Text(label))
@@ -720,7 +728,7 @@ struct PianoView: View {
                     Button("Stop MIDI playback", systemImage: "stop.fill", action: stopFilePlayback)
                 } else {
                     Button("Play MIDI file", systemImage: "play.fill") {
-                        filePlayer.play(midiFile, receive: receiveFileEvent, finished: releaseFileInput)
+                        filePlayer.play(midiFile, prepare: prepareFile, receive: receiveFileEvent, finished: releaseFileInput)
                     }
                     .disabled(!audio.ready)
                 }
@@ -860,8 +868,17 @@ struct PianoView: View {
 
     private func stopFilePlayback() {
         scrubPosition = nil
-        if filePlayer.playing { releaseFileInput() }
+        stopFileSound()
         filePlayer.stop()
+    }
+
+    private func stopFileSound() {
+        audio.stopFile()
+        releaseFileInput()
+    }
+
+    private func prepareFile(_ file: MIDIFile, at time: TimeInterval) async -> Set<Int>? {
+        await audio.prepareFile(file, at: time, tone: tone.current)
     }
 
     private func receiveFileEvent(_ event: PianoMIDI) {

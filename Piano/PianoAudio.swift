@@ -62,6 +62,14 @@ final class PianoAudio: ObservableObject {
         queue?.push(event)
     }
 
+    func prepareFile(_ file: MIDIFile, at time: TimeInterval, tone: PianoToneSettings) async -> Set<Int>? {
+        await worker.fileAudio.start(file, at: time, tone: tone)
+    }
+
+    func stopFile() { worker.fileAudio.stop() }
+
+    func setLivePedals(_ pedals: PianoPedals) { worker.fileAudio.setLivePedals(pedals) }
+
     func setKeyLevel(_ note: Int, db: Float) {
         worker.parameters.setKeyLevel(note, db: db)
     }
@@ -88,6 +96,7 @@ private final class AudioEngineWorker: @unchecked Sendable {
     }
     let parameters = PianoParameters()
     let meter = OutputMeter()
+    let fileAudio = MIDIFileAudio()
     private let toneAccess = Mutex(())
 
     func applyTone(_ tone: PianoToneSettings) {
@@ -118,6 +127,7 @@ private final class AudioEngineWorker: @unchecked Sendable {
         lifecycle.async {
             self.engine?.stop()
             self.engine = nil
+            self.fileAudio.configure(rate: nil)
             #if os(iOS)
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             #endif
@@ -148,8 +158,11 @@ private final class AudioEngineWorker: @unchecked Sendable {
         }
         let model = PianoModel(sampleRate: format.sampleRate)
         model.sustain(damper)
+        let capacity = 1_024
+        guard let scratch = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(capacity)),
+              let fileSamples = scratch.floatChannelData else { throw StartError.invalidOutputFormat }
         let meterDecayPerFrame = -1.0 / (0.30 * format.sampleRate)
-        let source = AVAudioSourceNode(format: format) { [weak self, parameters, meter] _, _, count, data in
+        let source = AVAudioSourceNode(format: format) { [weak self, parameters, meter, fileAudio, scratch] _, _, count, data in
             let buffers = UnsafeMutableAudioBufferListPointer(data)
             guard buffers.count == 2,
                   let left = buffers[0].mData?.assumingMemoryBound(to: Float.self),
@@ -163,12 +176,26 @@ private final class AudioEngineWorker: @unchecked Sendable {
                 events.drain { $0.apply(to: model, keyLevel: parameters.keyLevel) }
             }
             model.render(left, right, frames: count)
+            withExtendedLifetime(scratch) {
+                for offset in stride(from: 0, to: Int(count), by: capacity) {
+                    let frames = min(capacity, Int(count) - offset)
+                    let (fileL, fileR) = (fileSamples[0], fileSamples[1])
+                    if fileAudio.render(left: fileL, right: fileR, frames: frames, parameters: parameters) {
+                        for frame in 0..<frames {
+                            left[offset + frame] = min(1, max(-1, left[offset + frame] + fileL[frame]))
+                            right[offset + frame] = min(1, max(-1, right[offset + frame] + fileR[frame]))
+                        }
+                    }
+                }
+            }
             meter.measure(left: left, right: right, frames: count, falloff: Float(exp(Double(count) * meterDecayPerFrame)))
             return noErr
         }
         newEngine.attach(source)
         newEngine.connect(source, to: newEngine.mainMixerNode, format: format)
         try newEngine.start()
+        fileAudio.configure(rate: format.sampleRate)
+        fileAudio.prewarm()
         engine = newEngine
         logger.notice("Audio engine started at \(format.sampleRate, privacy: .public) Hz.")
     }

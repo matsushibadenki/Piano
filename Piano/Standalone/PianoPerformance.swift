@@ -1,6 +1,12 @@
 import CoreMIDI
 import Foundation
 
+struct PianoPedals: Equatable, Sendable {
+    var damper: Float = 0
+    var soft = false
+    var sostenuto = false
+}
+
 /// Resolves touch, accessibility and external MIDI into events for one instrument.
 struct PianoPerformance {
     private struct MIDIKey: Hashable {
@@ -31,6 +37,14 @@ struct PianoPerformance {
     }
 
     private var soft: Bool { softPedal || !midiSoftPedals.isEmpty }
+
+    /// Endpoint zero belongs to the file. Only live pedals are overlaid on its renderer.
+    var livePedals: PianoPedals {
+        let midiDamper = midiDampers.lazy.filter { $0.key != 0 }.map(\.value).max() ?? 0
+        return PianoPedals(damper: max(Float(pedal) / 100, Float(midiDamper) / 127),
+                           soft: softPedal || midiSoftPedals.contains { $0 != 0 },
+                           sostenuto: localSostenuto || midiSostenutos.contains { $0 != 0 })
+    }
 
     mutating func setSostenuto(_ down: Bool, send: (PianoEvent) -> Void) {
         let previous = sostenuto

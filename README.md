@@ -108,7 +108,7 @@ The standalone app automatically connects to available CoreMIDI sources. It resp
 
 Use the play-circle button to test the current piano sound with Debussy’s *Clair de lune* from *Suite bergamasque*. Click it again to stop. The app plays the bundled public-domain MIDI through its piano engine. The demo adds harmonic and half-pedal changes, selective sostenuto for the low notes, and una corda in the opening and reprise. [Mutopia Project edition by Keith OHara](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1778)
 
-Use the music-note menu next to the damper pedal to open, play, or stop a Standard MIDI File (format 0 or 1). Playback follows tempo changes and uses the current piano settings. The transport shows elapsed time and song length. Drag the slider to seek, then release it to apply the new position. Playback restores the three pedal positions at the destination. Notes struck before the seek are skipped, and restoring CC66 does not capture live notes held during a seek. Notes outside A0–C8 and the General MIDI percussion channel are skipped.
+Use the music-note menu next to the damper pedal to open, play, or stop a Standard MIDI File (format 0 or 1). Playback follows tempo changes and uses the current piano settings. The transport shows elapsed time and song length. Drag the slider to seek, then release it to apply the new position. Up to four seconds of preceding audio are rendered silently so held notes, half-pedal tails, sostenuto captures, and room reflections are already sounding when playback resumes. Older sustained notes use an estimated decay. A stopped seek takes effect when you next play. Live keys keep sounding through a seek, and CC66 retains its earlier capture of notes in the file. Notes outside A0–C8 and the General MIDI percussion channel are skipped.
 
 With a MIDI file or the built-in demo loaded, choose **Export WAV** from the music-note menu. The app renders the full piece from the beginning as 48 kHz, 24-bit stereo PCM, using a snapshot of the current piano settings and per-key levels. Tempo changes, all three MIDI pedals, and the final decay are included. Use **Cancel WAV export** in the same menu to stop rendering.
 
@@ -164,6 +164,7 @@ Una corda shifts each string's contact toward less compacted felt, varying its s
 - 🟢 [Done] Mac and iOS apps, external MIDI input, and AUv3
 - 🟢 [Done] Standard MIDI file import and playback with tempo changes and MIDI pedals
 - 🟢 [Done] Playback position, song length, and seeking with pedal restoration
+- 🟢 [Done] Restore sounding notes and pedal tails when seeking through MIDI playback
 - 🟢 [Done] Offline 24-bit stereo WAV export for MIDI files and the built-in demo
 - 🟢 [Done] Persistent A/B comparison of standalone tone settings and per-key levels
 - 🟢 [Done] Named tone preset files with import and export on Mac, iPhone and iPad

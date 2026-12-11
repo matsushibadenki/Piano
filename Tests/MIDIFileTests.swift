@@ -55,7 +55,7 @@ final class MIDIFileTests: XCTestCase {
     }
 
     @MainActor
-    func testPlayingSeekRestoresOnlyFileInputAndStoppedSeekWaitsForPlay() throws {
+    func testPlayingSeekRestoresOnlyFileInputAndStoppedSeekWaitsForPlay() async throws {
         let midi = try pedalSong()
         let player = MIDIFilePlayer()
         var performance = PianoPerformance()
@@ -63,26 +63,107 @@ final class MIDIFileTests: XCTestCase {
         func send(_ event: PianoEvent) { events.append(event) }
         func receive(_ message: PianoMIDI) { performance.receive(message, from: 0, send: send) }
         func release() { performance.disconnect(0, send: send) }
+        var preparations: [TimeInterval] = []
+        func prepare(_ file: MIDIFile, _ time: TimeInterval) async -> Set<Int>? {
+            preparations.append(time)
+            var state = MIDIFile.Resonance()
+            for event in file.playback[..<file.playbackIndex(at: time)] { state.apply(event) }
+            return state.pressed
+        }
+        func waitForPreparation(_ count: Int) async {
+            for _ in 0..<100 where preparations.count < count { await Task.yield() }
+        }
 
         performance.receive(.damper(24), from: 7, send: send)
         performance.receive(.press(channel: 0, note: 72, velocity: 80), from: 7, send: send)
         events.removeAll()
-        player.seek(midi, to: 1.25, release: release, receive: receive, finished: release)
+        player.seek(midi, to: 1.25, release: release, prepare: prepare, receive: receive, finished: release)
         XCTAssertTrue(events.isEmpty)
+        XCTAssertTrue(preparations.isEmpty)
         XCTAssertEqual(player.position, 1.25)
 
-        player.play(midi, receive: receive, finished: release)
+        player.play(midi, prepare: prepare, receive: receive, finished: release)
+        await waitForPreparation(1)
+        XCTAssertEqual(player.pressed, [60])
         XCTAssertEqual(performance.damper, Float(63) / 127)
         performance.updateTouches([76], send: send)
         XCTAssertTrue(events.contains(.noteOn(76, velocity: 0.6, soft: true)))
 
-        player.seek(midi, to: 2, release: release, receive: receive, finished: release)
+        player.seek(midi, to: 2, release: release, prepare: prepare, receive: receive, finished: release)
+        await waitForPreparation(2)
+        XCTAssertTrue(player.pressed.isEmpty)
         XCTAssertEqual(performance.damper, Float(24) / 127)
         XCTAssertTrue(performance.pressed.contains(72))
         performance.updateTouches([76, 77], send: send)
         XCTAssertTrue(events.contains(.noteOn(77, velocity: 0.6, soft: false)))
         player.stop()
         release()
+    }
+
+    func testSeekSeedPreservesSostenutoCaptureAndContinuousDamper() {
+        var state = MIDIFile.Resonance()
+        let events: [PianoEvent] = [
+            .noteOn(60, velocity: 0.8, soft: false),
+            .sostenuto(true),
+            .noteOff(60, velocity: 0.6),
+            .damper(0.37),
+            .noteOn(64, velocity: 0.6, soft: true),
+            .noteOff(64),
+            .noteOn(72, velocity: 0.7, soft: false),
+        ]
+        for (index, event) in events.enumerated() {
+            state.apply(.init(time: Double(index), event: event))
+        }
+        XCTAssertEqual(state.pressed, [72])
+        XCTAssertEqual(state.captured, [60])
+        var seed: [PianoEvent] = []
+        state.seed(at: 7) { seed.append($0) }
+        XCTAssertEqual(seed.first, .damper(0.37))
+        XCTAssertEqual(seed[2], .sostenuto(true))
+        guard case let .noteOn(60, fadedVelocity, false) = seed[1],
+              case .noteOn(64, _, true) = seed[3] else {
+            return XCTFail("Only the sostenuto-held note should be seeded before pedal capture")
+        }
+        XCTAssertLessThan(fadedVelocity, 0.8)
+        XCTAssertTrue(seed.contains(.noteOff(60, velocity: 0.6)))
+
+        state.apply(.init(time: 8, event: .damper(0)))
+        XCTAssertEqual(Set(state.notes.keys), [60, 72])
+        state.apply(.init(time: 9, event: .sostenuto(false)))
+        XCTAssertEqual(Set(state.notes.keys), [72])
+    }
+
+    @MainActor
+    func testRepeatedSeekDiscardsAnOlderPreparationThatFinishesLate() async throws {
+        let midi = try pedalSong()
+        let player = MIDIFilePlayer()
+        let firstStarted = expectation(description: "First preparation started")
+        let secondStarted = expectation(description: "Second preparation started")
+        let ready = expectation(description: "Latest seek applied")
+        var pending: [TimeInterval: CheckedContinuation<Set<Int>?, Never>] = [:]
+        func prepare(_ file: MIDIFile, _ time: TimeInterval) async -> Set<Int>? {
+            await withCheckedContinuation { continuation in
+                pending[time] = continuation
+                if time == 0 { firstStarted.fulfill() } else { secondStarted.fulfill() }
+            }
+        }
+        func receive(_ event: PianoMIDI) {
+            if case .soft(true) = event { ready.fulfill() }
+        }
+
+        player.play(midi, prepare: prepare, receive: receive, finished: {})
+        await fulfillment(of: [firstStarted], timeout: 1)
+        player.seek(midi, to: 1.25, release: {}, prepare: prepare, receive: receive, finished: {})
+        await fulfillment(of: [secondStarted], timeout: 1)
+
+        pending.removeValue(forKey: 1.25)?.resume(returning: [60])
+        await fulfillment(of: [ready], timeout: 1)
+        pending.removeValue(forKey: 0)?.resume(returning: [84])
+        await Task.yield()
+        XCTAssertEqual(player.pressed, [60])
+        XCTAssertEqual(player.position, 1.25)
+        XCTAssertFalse(player.preparing)
+        player.stop()
     }
 
     func testSostenutoStateAtSeekAndPanicBoundary() throws {

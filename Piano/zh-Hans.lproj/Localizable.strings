@@ -57,6 +57,7 @@
 "Could not open MIDI file" = "无法打开 MIDI 文件";
 "Choose a standard MIDI file with playable piano notes." = "请选择包含可演奏钢琴音符的标准 MIDI 文件。";
 "MIDI playback position" = "MIDI 播放位置";
+"Preparing playback" = "正在准备播放";
 "%@ of %@" = "%@ / %@";
 "Filter slope" = "滤波斜率";
 "Low-pass filter. At 100%, the filter is bypassed." = "低通滤波器。设为 100% 时旁路。";

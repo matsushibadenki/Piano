@@ -80,16 +80,12 @@ enum MIDIWAVExport {
             }
         }
 
-        var performance = PianoPerformance()
-        var notes = MIDIFile.NoteGate()
-        let apply: (PianoEvent) -> Void = { $0.apply(to: model, keyLevel: settings.keyLevel) }
-        for event in file.events {
+        for event in file.playback {
             try Task.checkCancellation()
             try render(until: frame(at: event.time))
-            if notes.passes(event.message) { performance.receive(event.message, from: 0, send: apply) }
+            event.event.apply(to: model, keyLevel: settings.keyLevel)
         }
         try render(until: end)
-        performance.disconnect(0, send: apply)
         try render(until: total)
     }
 }

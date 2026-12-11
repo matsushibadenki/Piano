@@ -1,6 +1,6 @@
 import Synchronization
 
-enum PianoEvent: Equatable {
+enum PianoEvent: Equatable, Sendable {
     case noteOn(Int, velocity: Float, soft: Bool)
     case noteOff(Int, velocity: Float = 0.5)
     case damper(Float)

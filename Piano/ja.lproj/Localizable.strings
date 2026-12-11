@@ -57,6 +57,7 @@
 "Could not open MIDI file" = "MIDIファイルを開けませんでした";
 "Choose a standard MIDI file with playable piano notes." = "ピアノで演奏できる音を含む標準MIDIファイルを選んでください。";
 "MIDI playback position" = "MIDI再生位置";
+"Preparing playback" = "再生を準備中";
 "%@ of %@" = "%@ / %@";
 "Filter slope" = "フィルターの傾き";
 "Low-pass filter. At 100%, the filter is bypassed." = "ローパスフィルターです。100%でバイパスします。";

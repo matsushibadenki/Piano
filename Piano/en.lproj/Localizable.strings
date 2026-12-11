@@ -57,6 +57,7 @@
 "Could not open MIDI file" = "Could not open MIDI file";
 "Choose a standard MIDI file with playable piano notes." = "Choose a standard MIDI file with playable piano notes.";
 "MIDI playback position" = "MIDI playback position";
+"Preparing playback" = "Preparing playback";
 "%@ of %@" = "%@ of %@";
 "Filter slope" = "Filter slope";
 "Low-pass filter. At 100%, the filter is bypassed." = "Low-pass filter. At 100%, the filter is bypassed.";
