@@ -4,6 +4,10 @@ Piano is an 88-key physical-modeling instrument for macOS, iOS, and iPadOS. It r
 
 ## Screenshots
 
+**Player preview on macOS**
+
+<img src="docs/screenshots/piano-player-macos.png" alt="Ongaku-Piano Player on macOS with a white song title and drop shadow over the concert hall photo, a MIDI playlist on the right, and the keyboard at the bottom" width="780">
+
 <img src="docs/screenshots/piano-macos.png" alt="Piano on macOS with the Grain knob, tuning controls, concert voicing comparison, and the full 88-key keyboard" width="780">
 
 | English | 日本語 | 简体中文 |
