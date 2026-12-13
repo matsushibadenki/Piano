@@ -6,6 +6,12 @@
 
 typedef struct PianoF1 PianoF1;
 
+typedef struct {
+    float string_drive;
+    float bridge_motion;
+    float soundboard_radiation;
+} PianoF1SignalPeaks;
+
 PianoF1 * _Nonnull piano_f1_create(double sample_rate);
 void piano_f1_destroy(PianoF1 * _Nonnull piano);
 void piano_f1_note_on(PianoF1 * _Nonnull piano, uint32_t note, float velocity, bool soft);
@@ -19,5 +25,8 @@ void piano_f1_all_off(PianoF1 * _Nonnull piano);
 void piano_f1_set_parameter(PianoF1 * _Nonnull piano, uint32_t address, float amount);
 void piano_f1_render(PianoF1 * _Nonnull piano, float * _Nonnull left,
                      float * _Nonnull right, uint32_t frames);
+// Merge peak magnitudes into a caller-initialized snapshot.
+void piano_f1_render_monitored(PianoF1 * _Nonnull piano, float * _Nonnull left,
+                               float * _Nonnull right, uint32_t frames, PianoF1SignalPeaks * _Nonnull peaks);
 
 #endif

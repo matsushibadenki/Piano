@@ -55,9 +55,18 @@ pub(crate) struct FeltBank {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Contact {
+    overlap: F4,
     seated: F4,
     grazing: F4,
     clearance: F4,
+}
+
+impl Contact {
+    /// The felt loads the seat most quickly in the middle of compression.
+    /// Use the slope of the smooth pressure curve, normalized to unit peak.
+    pub(crate) fn landing(self, closing_speed: F4) -> F4 {
+        F4::splat(4.0) * self.overlap * (F4::splat(1.0) - self.overlap) * closing_speed
+    }
 }
 
 impl FeltBank {
@@ -133,16 +142,24 @@ impl FeltBank {
     #[inline(always)]
     pub(crate) fn contact(&self, lift: F4) -> Contact {
         let one = F4::splat(1.0);
-        let overlap = (one - lift * self.seating).max(F4::zero());
+        // Felt remains lightly loaded near half lift, where the measured
+        // decay is shorter than that of the nearly clear damper.
+        let distance = (lift - F4::splat(0.5)).max(F4::splat(0.5) - lift);
+        let mid_travel = (one - F4::splat(4.0) * distance).max(F4::zero());
+        let seating_lift = lift - F4::splat(0.024) * mid_travel;
+        let overlap = (one - seating_lift * self.seating).max(F4::zero());
         let pressure = overlap * overlap * (F4::splat(3.0) - F4::splat(2.0) * overlap);
         let seated = self.seated_loss * pressure;
-        // The compliant edge still clips large excursions partway through
-        // the travel. Clearance opens faster near the end of contact,
-        // and full lift removes contact even on a very strong strike.
+        // Half lift retains some edge contact. As the damper clears the
+        // strings, taper that contact out before the pedal reaches its stop.
+        // At roughly three-quarter lift, recorded repeats decay like full lift.
+        let edge = ((F4::splat(0.79) - lift) * F4::splat(5.0)).max(F4::zero()).min(one);
+        let edge = edge * edge * (F4::splat(3.0) - F4::splat(2.0) * edge);
         let above_seat = (lift - F4::splat(0.58)).max(F4::zero());
         Contact {
+            overlap,
             seated: seated + self.reference * (one - lift),
-            grazing: (self.seated_loss - seated) * (one - lift * lift),
+            grazing: (self.seated_loss - seated) * (one - lift * lift) * edge,
             clearance: lift * (F4::splat(0.10) + lift * (F4::splat(0.31) + F4::splat(2.0) * above_seat)),
         }
     }

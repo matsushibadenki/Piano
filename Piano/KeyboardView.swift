@@ -42,10 +42,12 @@ struct KeyboardLayout {
 }
 
 struct KeyboardView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var displayScale
+    static let leftHandColor = Color(red: 0.28, green: 0.76, blue: 0.99)
+    static let rightHandColor = Color(red: 0.99, green: 0.44, blue: 0.53)
+
     let layout: KeyboardLayout
     let pressed: Set<Int>
+    let filePlayer: MIDIFilePlayer
     let showLabels: Bool
     var miniature = false
     let onTouches: (Set<Int>) -> Void
@@ -78,8 +80,59 @@ struct KeyboardView: View {
     }
 
     private func key(_ note: Int, black: Bool) -> some View {
-        let down = pressed.contains(note)
+        let assignment = filePlayer.keyHands[note]
+        let down = pressed.contains(note) || assignment != nil
+        let hands = assignment ?? []
+        let left = hands.contains(.left)
+        let right = hands.contains(.right)
+        return KeyFace(note: note, black: black, down: down, left: left, right: right,
+                       showLabels: showLabels, miniature: miniature)
+            .equatable()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: noteName(note)))
+            .accessibilityValue(handDescription(left: left, right: right))
+            .accessibilityAddTraits(.isButton)
+            .accessibilitySortPriority(Double(109 - note))
+            .accessibilityAction { onAccessibilityPlay(note) }
+    }
+
+    private func handDescription(left: Bool, right: Bool) -> Text {
+        if left && right { return Text("Both hands") }
+        if left { return Text("Left hand") }
+        if right { return Text("Right hand") }
+        return Text(verbatim: "")
+    }
+}
+
+// MIDI events can arrive much faster than the display refreshes. Only
+// rebuild the gradients, legends and animations of keys that changed.
+private struct KeyFace: View, Equatable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
+    let note: Int
+    let black: Bool
+    let down: Bool
+    let left: Bool
+    let right: Bool
+    let showLabels: Bool
+    let miniature: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.note == rhs.note && lhs.black == rhs.black && lhs.down == rhs.down &&
+        lhs.left == rhs.left && lhs.right == rhs.right && lhs.showLabels == rhs.showLabels &&
+        lhs.miniature == rhs.miniature
+    }
+
+    var body: some View {
         let gold = Color(red: 0.88, green: 0.64, blue: 0.33)
+        let color = left ? KeyboardView.leftHandColor : right ? KeyboardView.rightHandColor : gold
+        let tint = left && right
+            ? LinearGradient(stops: [.init(color: KeyboardView.leftHandColor, location: 0),
+                                     .init(color: KeyboardView.leftHandColor, location: 0.5),
+                                     .init(color: KeyboardView.rightHandColor, location: 0.5),
+                                     .init(color: KeyboardView.rightHandColor, location: 1)],
+                             startPoint: .leading, endPoint: .trailing)
+            : LinearGradient(colors: [color.opacity(0.75), color], startPoint: .top, endPoint: .bottom)
         let radius: CGFloat = miniature ? (black ? 2 : 3) : (black ? 5 : 7)
         // Two pixels across adjacent insets leave a full visible pixel
         // even when the key boundary falls between display pixels.
@@ -92,8 +145,7 @@ struct KeyboardView: View {
                 startPoint: .top, endPoint: .bottom
             ))
             .overlay {
-                shape.fill(LinearGradient(colors: [gold.opacity(0.75), gold],
-                                          startPoint: .top, endPoint: .bottom))
+                shape.fill(tint)
                     .opacity(down ? 1 : 0)
             }
             .padding(.horizontal, black ? 0 : keyInset)
@@ -109,11 +161,6 @@ struct KeyboardView: View {
             }
             .scaleEffect(x: 1, y: down && !reduceMotion ? 0.97 : 1, anchor: .top)
             .animation((down ? PianoMotion.keyPress : .keyRelease).animation(reduceMotion: reduceMotion), value: down)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: noteName(note)))
-            .accessibilityAddTraits(.isButton)
-            .accessibilitySortPriority(Double(109 - note))
-            .accessibilityAction { onAccessibilityPlay(note) }
     }
 }
 

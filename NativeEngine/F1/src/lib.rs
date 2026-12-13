@@ -9,6 +9,7 @@ mod damper;
 pub mod design;
 mod duplex;
 pub mod engine;
+mod equalizer;
 pub mod leveling;
 mod lid;
 pub mod loudness;

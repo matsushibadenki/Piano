@@ -1,31 +1,39 @@
 import Foundation
+import Observation
 
-@MainActor
-final class MIDIFilePlayer: ObservableObject {
-    @Published private(set) var playing = false
-    @Published private(set) var preparing = false
-    @Published private(set) var position: TimeInterval = 0
-    @Published private(set) var pressed: Set<Int> = []
+@MainActor @Observable
+final class MIDIFilePlayer {
+    private(set) var playing = false
+    private(set) var preparing = false
+    private(set) var position: TimeInterval = 0
+    private(set) var keyHands: [Int: MIDIFile.KeyHands] = [:]
 
-    typealias Prepare = (MIDIFile, TimeInterval) async -> Set<Int>?
+    var pressed: Set<Int> { Set(keyHands.keys) }
+
+    typealias Prepare = (MIDIFile, TimeInterval, MIDIFile.Speed) async -> Set<Int>?
 
     private let clock = ContinuousClock()
     private var startedAt: ContinuousClock.Instant?
+    private var speed: MIDIFile.Speed = .normal
     private var task: Task<Void, Never>?
 
     var currentPosition: TimeInterval {
         guard let startedAt else { return position }
         let elapsed = startedAt.duration(to: clock.now).components
-        return position + Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        return position + seconds * speed.rawValue
     }
 
-    func play(_ file: MIDIFile, prepare: @escaping Prepare,
+    func play(_ file: MIDIFile, selection: MIDIFile.HandSelection = .init(),
+              speed: MIDIFile.Speed = .normal, prepare: @escaping Prepare,
               receive: @escaping (PianoMIDI) -> Void, finished: @escaping () -> Void) {
         let offset = position >= file.duration ? 0 : position
-        start(file, at: offset, prepare: prepare, receive: receive, finished: finished)
+        start(file, selection: selection, at: offset, speed: speed,
+              prepare: prepare, receive: receive, finished: finished)
     }
 
-    func seek(_ file: MIDIFile, to seconds: TimeInterval, release: () -> Void, prepare: @escaping Prepare,
+    func seek(_ file: MIDIFile, to seconds: TimeInterval, selection: MIDIFile.HandSelection = .init(),
+              speed: MIDIFile.Speed = .normal, release: () -> Void, prepare: @escaping Prepare,
               receive: @escaping (PianoMIDI) -> Void, finished: @escaping () -> Void) {
         guard seconds.isFinite else { return }
         let target = min(file.duration, max(0, seconds))
@@ -35,7 +43,8 @@ final class MIDIFilePlayer: ObservableObject {
         if resume {
             release()
             if target < file.duration {
-                start(file, at: target, prepare: prepare, receive: receive, finished: finished)
+                start(file, selection: selection, at: target, speed: speed,
+                      prepare: prepare, receive: receive, finished: finished)
             }
         }
     }
@@ -49,51 +58,64 @@ final class MIDIFilePlayer: ObservableObject {
         task?.cancel()
         task = nil
         startedAt = nil
-        pressed.removeAll()
+        keyHands.removeAll()
         preparing = false
         playing = false
     }
 
-    private func start(_ file: MIDIFile, at offset: TimeInterval, prepare: @escaping Prepare,
+    private func start(_ file: MIDIFile, selection: MIDIFile.HandSelection, at offset: TimeInterval,
+                       speed: MIDIFile.Speed, prepare: @escaping Prepare,
                        receive: @escaping (PianoMIDI) -> Void, finished: @escaping () -> Void) {
         cancelPlayback()
         position = offset
+        self.speed = speed
         playing = true
         preparing = true
 
         task = Task { [weak self, clock] in
-            let keys = await prepare(file, offset)
+            let worker = Task.detached(priority: .userInitiated) {
+                let arrangement = try file.selectingHands(selection)
+                return (arrangement, try arrangement.keys(before: offset))
+            }
+            let prepared = await withTaskCancellationHandler {
+                try? await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
             guard !Task.isCancelled, let self else { return }
+            guard let (arrangement, initialHands) = prepared else {
+                self.cancelPlayback()
+                finished()
+                return
+            }
+            let keys = await prepare(arrangement, offset, speed)
+            guard !Task.isCancelled else { return }
             guard let keys else {
                 self.cancelPlayback()
                 finished()
                 return
             }
-            self.pressed = keys
+            self.keyHands = Dictionary(uniqueKeysWithValues: keys.map { ($0, initialHands[$0] ?? .unassigned) })
             self.preparing = false
             let start = clock.now
             self.startedAt = start
-            let pedals = file.pedals(before: offset)
+            let pedals = arrangement.pedals(before: offset)
             receive(.damper(pedals.damper))
             receive(.soft(pedals.soft))
             receive(.sostenuto(pedals.sostenuto, capture: false))
             do {
-                for event in file.playback[file.playbackIndex(at: offset)...] {
-                    let timestamp = start + .seconds(event.time - offset)
+                for event in arrangement.display[arrangement.displayIndex(at: offset)...] {
+                    let timestamp = start + .seconds((event.time - offset) / speed.rawValue)
                     if clock.now < timestamp { try await clock.sleep(until: timestamp, tolerance: .zero) }
                     try Task.checkCancellation()
-                    switch event.event {
-                    case let .noteOn(note, _, _): self.pressed.insert(note)
-                    case let .noteOff(note, _): self.pressed.remove(note)
-                    case let .damper(position): receive(.damper(Int((127 * position).rounded())))
-                    case let .softPedal(down): receive(.soft(down))
-                    case let .sostenuto(down, capture): receive(.sostenuto(down, capture: capture))
-                    case .allOff:
-                        self.pressed.removeAll()
-                        receive(.panic)
+                    if case let .pedal(message) = event.change {
+                        receive(message)
+                    } else {
+                        event.update(&self.keyHands)
                     }
                 }
-                try await clock.sleep(until: start + .seconds(file.duration - offset), tolerance: .zero)
+                try await clock.sleep(until: start + .seconds((file.duration - offset) / speed.rawValue),
+                                      tolerance: .zero)
                 try Task.checkCancellation()
             } catch {
                 return

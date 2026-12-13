@@ -1,3 +1,4 @@
+import Foundation
 import Synchronization
 
 func noteName(_ note: Int) -> String {
@@ -24,6 +25,48 @@ enum ConcertGrand: Int, CaseIterable {
         case .modelD: "D-274"
         case .d282: "D-282"
         }
+    }
+}
+
+enum PianoRoomProfile: Int, CaseIterable {
+    case studio, musikverein, concertgebouw, symphonyHall
+
+    var title: String {
+        switch self {
+        case .studio: "Studio"
+        case .musikverein: "Vienna Musikverein"
+        case .concertgebouw: "Amsterdam Concertgebouw"
+        case .symphonyHall: "Boston Symphony Hall"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .studio: "Studio"
+        case .musikverein: "Vienna"
+        case .concertgebouw: "Amsterdam"
+        case .symphonyHall: "Boston"
+        }
+    }
+
+    func decaySeconds(at percent: Int) -> Float {
+        // Keep the endpoints and anchor 25% at the selected room's target.
+        let nominal: Float = switch self {
+        case .studio: 1.0
+        case .musikverein: 2.05
+        case .concertgebouw: 2.0
+        case .symphonyHall: 1.85
+        }
+        let position = Float(percent)
+        if percent <= 25 {
+            return 0.25 + (nominal - 0.25) * (position / 25)
+        }
+        return nominal + (3.25 - nominal) * ((position - 25) / 75)
+    }
+
+    init(percent: Int) {
+        let index = Int(PianoParameter.roomProfile.displayed(Float(percent)).rounded())
+        self = PianoRoomProfile(rawValue: index) ?? .studio
     }
 }
 
@@ -89,6 +132,15 @@ enum PianoParameter: UInt32, CaseIterable {
     case stretchTuning = 38
     case temperament = 39
     case attackGrain = 40
+    case quietCompensation = 41
+    case eqBassFrequency = 42
+    case eqMidFrequency = 43
+    case eqHighFrequency = 44
+    case eqBassQ = 45
+    case eqMidQ = 46
+    case eqHighQ = 47
+    case strikePoint = 48
+    case roomProfile = 49
 
     var identifier: String {
         switch self {
@@ -100,13 +152,16 @@ enum PianoParameter: UInt32, CaseIterable {
 
     var defaultPercent: Int {
         switch self {
-        case .pedalStart, .minimumVelocity, .audience, .concertGrand, .stringDetune, .temperament: 0
+        case .pedalStart, .minimumVelocity, .audience, .concertGrand, .stringDetune, .temperament, .roomProfile: 0
         case .pedalFull, .maximumVelocity: 100
         case .roomDecay: 25
         case .reverb: 30
         case .body: 45
         case .lidReflection, .warmth: 35
-        case .attackGrain: 40
+        case .attackGrain, .eqBassQ, .eqMidQ: 40
+        case .quietCompensation: 65
+        case .eqBass: 70
+        case .eqMid: 65
         case .cabinetResonance: 12
         case .duplexResonance: 26
         case .pedalNoise: 25
@@ -123,12 +178,14 @@ enum PianoParameter: UInt32, CaseIterable {
         case .brightness: "Brightness"
         case .warmth: "Warmth"
         case .attackGrain: "Attack grain"
+        case .strikePoint: "Strike point"
         case .decay: "Decay"
         case .unison: "Unison"
         case .stringDetune: "String detune"
         case .inharmonicity: "Inharmonicity"
         case .resonance: "Resonance"
         case .volume: "Volume"
+        case .quietCompensation: "Low-volume compensation"
         case .filterCutoff: "Filter cutoff"
         case .filterSlope: "Filter slope"
         case .actionNoise: "Key action noise"
@@ -150,10 +207,17 @@ enum PianoParameter: UInt32, CaseIterable {
         case .minimumVelocity: "Softest strike"
         case .maximumVelocity: "Hardest strike"
         case .roomDecay: "Hall decay"
+        case .roomProfile: "Reverb space"
         case .audience: "Audience mix"
-        case .eqBass: "Low EQ"
-        case .eqMid: "Mid EQ"
-        case .eqHigh: "High EQ"
+        case .eqBass: "Low EQ gain"
+        case .eqMid: "Mid EQ gain"
+        case .eqHigh: "High EQ gain"
+        case .eqBassFrequency: "Low EQ frequency"
+        case .eqMidFrequency: "Mid EQ frequency"
+        case .eqHighFrequency: "High EQ frequency"
+        case .eqBassQ: "Low EQ Q"
+        case .eqMidQ: "Mid EQ Q"
+        case .eqHighQ: "High EQ Q"
         case .concertGrand: "Concert voicing"
         case .referencePitch: "A4 reference pitch"
         case .stretchTuning: "Stretch tuning"
@@ -171,7 +235,7 @@ enum PianoParameter: UInt32, CaseIterable {
 
     func boundedPercent(_ percent: Float) -> Float {
         let clamped = min(100, max(0, percent))
-        if self == .concertGrand { return normalized(displayed(clamped).rounded()) }
+        if self == .concertGrand || self == .roomProfile { return normalized(displayed(clamped).rounded()) }
         guard step > 1 else { return clamped }
         let interval = Float(step)
         return (clamped / interval).rounded() * interval
@@ -181,6 +245,7 @@ enum PianoParameter: UInt32, CaseIterable {
     var displayRange: ClosedRange<Float> {
         switch self {
         case .touchCurve: -100...100
+        case .strikePoint: -4...4
         case .pedalStart: 0...49
         case .pedalFull: 51...100
         case .stereoWidth, .stretchTuning: 0...200
@@ -188,8 +253,12 @@ enum PianoParameter: UInt32, CaseIterable {
         case .maximumVelocity: 65...127
         case .roomDecay: 0.25...3.25
         case .eqBass, .eqMid, .eqHigh: -6...6
+        case .eqBassFrequency: 30...480
+        case .eqMidFrequency: 100...2500
+        case .eqHighFrequency: 1250...16200
+        case .eqBassQ, .eqMidQ, .eqHighQ: 0.25...4
         case .filterSlope: 0...1
-        case .concertGrand: 0...3
+        case .concertGrand, .roomProfile: 0...3
         case .stringDetune: 0...10
         case .referencePitch: 415...465
         case .temperament: 0...2
@@ -197,12 +266,31 @@ enum PianoParameter: UInt32, CaseIterable {
         }
     }
 
+    private var isLogarithmic: Bool {
+        switch self {
+        case .eqBassFrequency, .eqMidFrequency, .eqHighFrequency, .eqBassQ, .eqMidQ, .eqHighQ: true
+        default: false
+        }
+    }
+
     func displayed(_ percent: Float) -> Float {
-        displayRange.lowerBound + percent * (displayRange.upperBound - displayRange.lowerBound) / 100
+        let range = displayRange
+        if isLogarithmic {
+            let lower = Double(range.lowerBound)
+            let ratio = Double(range.upperBound) / lower
+            return Float(lower * pow(ratio, Double(percent) / 100))
+        }
+        return range.lowerBound + percent * (range.upperBound - range.lowerBound) / 100
     }
 
     func normalized(_ displayed: Float) -> Float {
-        (displayed - displayRange.lowerBound) * 100 / (displayRange.upperBound - displayRange.lowerBound)
+        let range = displayRange
+        if isLogarithmic {
+            let lower = Double(range.lowerBound)
+            let ratio = Double(range.upperBound) / lower
+            return Float(100 * log(Double(displayed) / lower) / log(ratio))
+        }
+        return (displayed - range.lowerBound) * 100 / (range.upperBound - range.lowerBound)
     }
 
     var storageKey: String { identifier + "Percent" }

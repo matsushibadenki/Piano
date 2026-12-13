@@ -2,7 +2,7 @@ mod low_pass;
 
 use low_pass::LowPass;
 use piano_engine::concert::ConcertGrand;
-use piano_engine::{design::{Temperament, Unison, A4_MIN, A4_MAX}, engine::Engine};
+use piano_engine::{design::{Temperament, Unison, A4_MIN, A4_MAX}, engine::{Engine, SignalPeaks}};
 use std::ptr;
 
 // Stable AU parameter addresses, shared with Swift's PianoParameter.
@@ -36,6 +36,7 @@ mod address {
     pub const MAX_VELOCITY: usize = 28;
     pub const ROOM_DECAY: usize = 29;
     pub const AUDIENCE: usize = 30;
+    pub const EQ_GAIN: usize = 31;
     pub const CONCERT_GRAND: usize = 34;
     pub const STRING_DETUNE: usize = 35;
     pub const WARMTH: usize = 36;
@@ -43,12 +44,18 @@ mod address {
     pub const STRETCH: usize = 38;
     pub const TEMPERAMENT: usize = 39;
     pub const ATTACK_GRAIN: usize = 40;
-    pub const EQ: [usize; 3] = [31, 32, 33];
+    pub const QUIET_COMPENSATION: usize = 41;
+    pub const EQ_FREQUENCY: usize = 42;
+    pub const EQ_Q: usize = 45;
+    pub const STRIKE_POINT: usize = 48;
+    pub const ROOM_PROFILE: usize = 49;
 }
 
 const BASE_GAIN: f64 = 0.013_f32 as f64;
 const BASE_HARDNESS: f64 = 0.45_f32 as f64;
-const PARAMETER_COUNT: usize = address::ATTACK_GRAIN + 1;
+const PARAMETER_COUNT: usize = address::ROOM_PROFILE + 1;
+// Logarithmic spans shared with PianoParameter.displayRange.
+const EQ_FREQUENCIES: [(f64, f64); 3] = [(30.0, 480.0), (100.0, 2500.0), (1250.0, 16200.0)];
 const DEFAULT_TARGETS: [f64; PARAMETER_COUNT] = [
     0.30_f32 as f64,
     0.45_f32 as f64,
@@ -74,18 +81,33 @@ const DEFAULT_TARGETS: [f64; PARAMETER_COUNT] = [
     0.26_f32 as f64,
     0.25_f32 as f64,
     0.5, 0.0, 1.0, 0.5,
-    0.0, 1.0, 0.25, 0.0, 0.5, 0.5, 0.5,
+    0.0, 1.0, 0.25, 0.0,
+    0.70_f32 as f64, 0.65_f32 as f64, 0.5, // EQ gain
     0.0, 0.0, 0.35_f32 as f64,
     0.5, 0.5, 0.0,
     0.40_f32 as f64,
+    0.65_f32 as f64,
+    0.5, 0.5, 0.5, // EQ frequency
+    0.40_f32 as f64, 0.40_f32 as f64, 0.5, // EQ Q
+    0.5, // Nominal strike point
+    0.0, // Studio
 ];
 
 pub struct PianoF1 {
     engine: Engine,
     low_pass: LowPass,
     targets: [f64; PARAMETER_COUNT],
-    eq_targets: [f64; 3],
     control_step: f64,
+}
+
+impl PianoF1 {
+    fn update_eq(&mut self, band: usize) {
+        let (low, high) = EQ_FREQUENCIES[band];
+        let frequency = low * (high / low).powf(self.targets[address::EQ_FREQUENCY + band]);
+        let gain = 12.0 * (self.targets[address::EQ_GAIN + band] - 0.5);
+        let q = 0.25 * 16.0_f64.powf(self.targets[address::EQ_Q + band]);
+        self.engine.set_eq_band(band, frequency, gain, q);
+    }
 }
 
 #[no_mangle]
@@ -107,13 +129,16 @@ pub extern "C" fn piano_f1_create(sample_rate: f64) -> *mut PianoF1 {
     engine.pedal_noise = DEFAULT_TARGETS[address::PEDAL_NOISE];
     engine.prepare_voicings();
 
-    Box::into_raw(Box::new(PianoF1 {
+    let mut piano = PianoF1 {
         engine,
         low_pass: LowPass::new(sample_rate),
         targets: DEFAULT_TARGETS,
-        eq_targets: [1.0; 3],
         control_step: -1.0 / (0.025 * sample_rate),
-    }))
+    };
+    for band in 0..EQ_FREQUENCIES.len() {
+        piano.update_eq(band);
+    }
+    Box::into_raw(Box::new(piano))
 }
 
 // Each standalone or AU renderer owns one handle and serializes events with rendering.
@@ -189,6 +214,13 @@ pub unsafe extern "C" fn piano_f1_set_parameter(piano: *mut PianoF1, address: u3
         return;
     }
     piano.targets[index] = value;
+    let eq_band = [address::EQ_GAIN, address::EQ_FREQUENCY, address::EQ_Q]
+        .into_iter()
+        .find_map(|base| (base..base + EQ_FREQUENCIES.len()).contains(&index).then(|| index - base));
+    if let Some(band) = eq_band {
+        piano.update_eq(band);
+        return;
+    }
     match index {
         address::HAMMER => piano
             .engine
@@ -199,6 +231,7 @@ pub unsafe extern "C" fn piano_f1_set_parameter(piano: *mut PianoF1, address: u3
             (piano.targets[address::UNISON] * 2.0).round() as usize,
         ),
         address::STRING_DETUNE => piano.engine.set_string_detune(value),
+        address::STRIKE_POINT => piano.engine.set_strike_shift(0.08 * (value - 0.5)),
         address::WARMTH => piano.engine.set_warmth(value),
         address::ATTACK_GRAIN => piano.engine.set_attack_grain(value),
         address::REFERENCE_PITCH | address::STRETCH | address::TEMPERAMENT => {
@@ -217,9 +250,7 @@ pub unsafe extern "C" fn piano_f1_set_parameter(piano: *mut PianoF1, address: u3
         address::MIN_VELOCITY => piano.engine.velocity_range[0] = (1.0 + (62.0 * value).round()) / 127.0,
         address::MAX_VELOCITY => piano.engine.velocity_range[1] = (65.0 + (62.0 * value).round()) / 127.0,
         address::ROOM_DECAY => piano.engine.set_room_decay(0.25 + 3.0 * value),
-        index if address::EQ.contains(&index) => {
-            piano.eq_targets[index - address::EQ[0]] = 10.0_f64.powf((value - 0.5) * 12.0 / 20.0);
-        }
+        address::ROOM_PROFILE => piano.engine.set_room_profile((3.0 * value).round() as usize),
         address::CONCERT_GRAND => {
             piano.engine.set_concert_grand([ConcertGrand::F1, ConcertGrand::Cfx, ConcertGrand::ModelD, ConcertGrand::D282]
                 [(3.0 * value).round() as usize]);
@@ -243,6 +274,25 @@ fn smooth(current: f64, target: f64, step: f64) -> f64 {
     }
 }
 
+fn quiet_mix(volume: f64, strength: f64) -> f64 {
+    // The volume knob uses a squared gain and is at reference level at
+    // 50%. Reach full compensation 24 dB below that point.
+    let loss = -40.0 * (2.0 * volume).max(0.001).log10();
+    let depth = (loss / 24.0).clamp(0.0, 1.0);
+    strength * depth * depth * (3.0 - 2.0 * depth)
+}
+
+#[cfg(test)]
+#[test]
+fn quiet_compensation_follows_the_output_attenuation() {
+    assert_eq!(quiet_mix(0.25, 0.0), 0.0);
+    assert_eq!(quiet_mix(0.50, 1.0), 0.0);
+    assert_eq!(quiet_mix(1.0, 1.0), 0.0);
+    assert!((quiet_mix(0.25, 1.0) - 0.5).abs() < 0.01);
+    assert_eq!(quiet_mix(0.10, 0.65), 0.65);
+    assert_eq!(quiet_mix(0.0, 0.65), 0.65);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn piano_f1_render(
     piano: *mut PianoF1,
@@ -250,14 +300,35 @@ pub unsafe extern "C" fn piano_f1_render(
     right: *mut f32,
     frames: u32,
 ) {
+    render(piano, left, right, frames, None);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn piano_f1_render_monitored(
+    piano: *mut PianoF1,
+    left: *mut f32,
+    right: *mut f32,
+    frames: u32,
+    peaks: *mut SignalPeaks,
+) {
+    render(piano, left, right, frames, Some(&mut *peaks));
+}
+
+unsafe fn render(
+    piano: *mut PianoF1,
+    left: *mut f32,
+    right: *mut f32,
+    frames: u32,
+    mut peaks: Option<&mut SignalPeaks>,
+) {
     let PianoF1 {
         engine,
         low_pass,
         targets,
-        eq_targets,
         control_step,
     } = &mut *piano;
     let volume = BASE_GAIN * (2.0 * targets[address::VOLUME]).powi(2);
+    let quiet = quiet_mix(targets[address::VOLUME], targets[address::QUIET_COMPENSATION]);
     let brightness = 2.0 * targets[address::BRIGHTNESS] - 1.0;
     let cabinet_bands = address::CABINET_BANDS.map(|index| 2.0 * targets[index]);
     // Use the web AudioWorklet's 128-frame quantum even if Core Audio
@@ -276,9 +347,9 @@ pub unsafe extern "C" fn piano_f1_render(
             || engine.brightness != brightness
             || engine.sympathetic != targets[address::RESONANCE]
             || engine.audience_mix != targets[address::AUDIENCE]
-            || engine.eq_gain != *eq_targets
             || engine.stereo_width != 2.0 * targets[address::WIDTH]
             || engine.gain != volume
+            || engine.quiet_mix != quiet
         {
             let step = 1.0 - (*control_step * count as f64).exp();
             engine.room_amount = smooth(engine.room_amount, targets[address::REVERB], step);
@@ -293,13 +364,15 @@ pub unsafe extern "C" fn piano_f1_render(
             engine.brightness = smooth(engine.brightness, brightness, step);
             engine.sympathetic = smooth(engine.sympathetic, targets[address::RESONANCE], step);
             engine.audience_mix = smooth(engine.audience_mix, targets[address::AUDIENCE], step);
-            for (gain, target) in engine.eq_gain.iter_mut().zip(eq_targets.iter()) {
-                *gain = smooth(*gain, *target, step);
-            }
             engine.stereo_width = smooth(engine.stereo_width, 2.0 * targets[address::WIDTH], step);
             engine.gain = smooth(engine.gain, volume, step);
+            engine.quiet_mix = smooth(engine.quiet_mix, quiet, step);
         }
-        engine.process(count);
+        if let Some(peaks) = peaks.as_deref_mut() {
+            engine.process_monitored(count, peaks);
+        } else {
+            engine.process(count);
+        }
         low_pass.process(&mut engine.out_l[..count], &mut engine.out_r[..count]);
         ptr::copy_nonoverlapping(engine.out_l.as_ptr(), left.add(offset), count);
         ptr::copy_nonoverlapping(engine.out_r.as_ptr(), right.add(offset), count);

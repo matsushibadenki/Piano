@@ -10,7 +10,8 @@ enum MIDIWAVExport {
 
     static func render(_ file: MIDIFile, settings: PianoToneSettings) throws -> URL {
         let end = frame(at: file.duration)
-        let decay = PianoParameter.roomDecay.displayed(Float(settings[.roomDecay]))
+        let room = PianoRoomProfile(percent: settings[.roomProfile])
+        let decay = room.decaySeconds(at: settings[.roomDecay])
         let total = end + frame(at: max(2.0, Double(decay) + 0.75))
         // Standard RIFF/WAVE stores the data size in a 32-bit field.
         guard total * 6 < Int(UInt32.max) - 4_096 else { throw ExportError.tooLong }

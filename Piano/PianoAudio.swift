@@ -33,7 +33,15 @@ final class PianoAudio: ObservableObject {
     private var generation = 0
     private var starting = false
 
+    var sampleRate: Double { worker.modelRate.load(ordering: .relaxed) }
     var outputLevels: (Float, Float) { ready ? worker.meter.levels : (0, 0) }
+    var stagePeaks: PianoF1SignalPeaks { ready ? worker.monitor.stagePeaks : PianoF1SignalPeaks() }
+
+    func setMonitoring(_ value: Bool) { worker.monitor.setEnabled(value) }
+
+    func readSpectrum(using analyzer: OutputSpectrumAnalyzer) -> [Float]? {
+        ready ? worker.monitor.readSpectrum(using: analyzer) : nil
+    }
 
     func start(damper: Float) {
         guard !starting else { return }
@@ -62,8 +70,9 @@ final class PianoAudio: ObservableObject {
         queue?.push(event)
     }
 
-    func prepareFile(_ file: MIDIFile, at time: TimeInterval, tone: PianoToneSettings) async -> Set<Int>? {
-        await worker.fileAudio.start(file, at: time, tone: tone)
+    func prepareFile(_ file: MIDIFile, at time: TimeInterval, speed: MIDIFile.Speed,
+                     tone: PianoToneSettings) async -> Set<Int>? {
+        await worker.fileAudio.start(file, at: time, speed: speed, tone: tone)
     }
 
     func stopFile() { worker.fileAudio.stop() }
@@ -95,7 +104,9 @@ private final class AudioEngineWorker: @unchecked Sendable {
         var errorDescription: String? { "No valid audio output format is available." }
     }
     let parameters = PianoParameters()
+    let modelRate = Atomic<Double>(48_000)
     let meter = OutputMeter()
+    let monitor = PianoSignalMonitor()
     let fileAudio = MIDIFileAudio()
     private let toneAccess = Mutex(())
 
@@ -162,7 +173,8 @@ private final class AudioEngineWorker: @unchecked Sendable {
         guard let scratch = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(capacity)),
               let fileSamples = scratch.floatChannelData else { throw StartError.invalidOutputFormat }
         let meterDecayPerFrame = -1.0 / (0.30 * format.sampleRate)
-        let source = AVAudioSourceNode(format: format) { [weak self, parameters, meter, fileAudio, scratch] _, _, count, data in
+        let sampleRate = format.sampleRate
+        let source = AVAudioSourceNode(format: format) { [weak self, parameters, meter, monitor, fileAudio, scratch] _, _, count, data in
             let buffers = UnsafeMutableAudioBufferListPointer(data)
             guard buffers.count == 2,
                   let left = buffers[0].mData?.assumingMemoryBound(to: Float.self),
@@ -175,12 +187,13 @@ private final class AudioEngineWorker: @unchecked Sendable {
                 parameters.apply(to: model)
                 events.drain { $0.apply(to: model, keyLevel: parameters.keyLevel) }
             }
-            model.render(left, right, frames: count)
-            withExtendedLifetime(scratch) {
+            let monitoring = monitor.enabled.load(ordering: .relaxed)
+            func render(peaks: UnsafeMutablePointer<PianoF1SignalPeaks>?) {
+                model.render(left, right, frames: count, peaks: peaks)
                 for offset in stride(from: 0, to: Int(count), by: capacity) {
                     let frames = min(capacity, Int(count) - offset)
                     let (fileL, fileR) = (fileSamples[0], fileSamples[1])
-                    if fileAudio.render(left: fileL, right: fileR, frames: frames, parameters: parameters) {
+                    if fileAudio.render(left: fileL, right: fileR, frames: frames, parameters: parameters, peaks: peaks) {
                         for frame in 0..<frames {
                             left[offset + frame] = min(1, max(-1, left[offset + frame] + fileL[frame]))
                             right[offset + frame] = min(1, max(-1, right[offset + frame] + fileR[frame]))
@@ -188,12 +201,24 @@ private final class AudioEngineWorker: @unchecked Sendable {
                     }
                 }
             }
-            meter.measure(left: left, right: right, frames: count, falloff: Float(exp(Double(count) * meterDecayPerFrame)))
+            let falloff = Float(exp(Double(count) * meterDecayPerFrame))
+            withExtendedLifetime(scratch) {
+                if monitoring {
+                    var peaks = PianoF1SignalPeaks()
+                    render(peaks: &peaks)
+                    monitor.publish(peaks, falloff: falloff)
+                } else {
+                    render(peaks: nil)
+                }
+            }
+            monitor.capture(left: left, right: right, frames: Int(count), rate: sampleRate)
+            meter.measure(left: left, right: right, frames: count, falloff: falloff)
             return noErr
         }
         newEngine.attach(source)
         newEngine.connect(source, to: newEngine.mainMixerNode, format: format)
         try newEngine.start()
+        modelRate.store(sampleRate, ordering: .relaxed)
         fileAudio.configure(rate: format.sampleRate)
         fileAudio.prewarm()
         engine = newEngine

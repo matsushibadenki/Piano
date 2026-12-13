@@ -30,6 +30,7 @@ pub struct Hammer {
     action: Action,
     keybed: StopPulse,
     keybed_body: StopPulse,
+    key_return: StopPulse,
     backcheck: StopPulse,
     keybed_level: f64,
     key_speed: f64,
@@ -94,6 +95,75 @@ fn smooth_contact(fraction: f64) -> f64 {
     x * x * (3.0 - 2.0 * x)
 }
 
+// Ease into the full treble pickup around Bb5–C6. Taper the voicing on
+// either side so a chromatic run has no hard change of register.
+fn treble_transition(key: &KeyParams) -> f64 {
+    if key.front_support != FrontSupport::Capo {
+        return 0.0;
+    }
+    interp(key.midi as f64, &[(79.0, 0.0), (82.0, 1.0), (84.0, 1.0), (87.0, 0.0)], false)
+}
+
+/// Changes to radiation and string loss from first contact to aftersound.
+/// The waveguides, including their previous motion, remain the sound source.
+#[derive(Default)]
+struct StrikeEnvelope {
+    age: f64,
+    attack_rate: f64,
+    attack_level: f64,
+    shading: f64,
+    loss_rate: f64,
+    loss_per_trip: f64,
+}
+
+impl StrikeEnvelope {
+    fn contact(key: &KeyParams, hammer: &Hammer, speed: f64, residual: f64) -> Self {
+        if key.front_support == FrontSupport::Rigid {
+            return Self::default();
+        }
+        let note = key.midi as f64;
+        let touch = hammer.key_speed;
+        // Compare the impact energy with the returning travelling waves.
+        // A light replay over a ringing unison should not re-accent the old tone.
+        let blow = 0.5 * hammer.mass * speed.powi(2);
+        let ringing = key.z * residual / key.f1;
+        let fresh = blow / (blow + ringing + 1e-15);
+        let attack = interp(note, &[(72.0, 0.079), (79.0, 0.141), (91.0, 0.084),
+            (108.0, 0.052)], false) * (1.15 - 0.35 * touch);
+
+        // A finite extra loss during the transition to the slow modes.
+        // Wound strings settle later. Around G5–C6 the first unison beat
+        // already takes much of the energy out of the common bridge motion.
+        let seconds = interp(note, &[(21.0, 1.85), (43.0, 1.5), (60.0, 0.92),
+            (72.0, 0.70), (79.0, 0.24), (91.0, 0.18)], false) * (1.12 - 0.26 * touch);
+        let loss_db = interp(note, &[(21.0, 0.6), (43.0, 1.7), (60.0, 4.2),
+            (68.0, 4.1), (74.0, 2.1), (79.0, 1.6), (84.0, 1.1), (91.0, 0.0)], false);
+        Self {
+            age: 0.0,
+            attack_rate: attack.recip(),
+            attack_level: fresh * (0.89 + 0.26 * touch),
+            shading: fresh * key.treble_weight * (0.46 - 0.28 * touch),
+            loss_rate: seconds.recip(),
+            loss_per_trip: fresh * loss_db * (0.80 + 0.46 * touch) / (8.686 * seconds * key.f1),
+        }
+    }
+
+    fn attack(&self) -> f64 {
+        smooth_contact(1.0 - self.age * self.attack_rate)
+    }
+
+    fn loop_gain(&self) -> f64 {
+        // 6x(1-x) has unit area. Integrate the requested dB loss over
+        // string round trips, then leave the calibrated late decay alone.
+        let x = self.age * self.loss_rate;
+        if x >= 1.0 || self.loss_per_trip == 0.0 {
+            return 1.0;
+        }
+        let loss = self.loss_per_trip * 6.0 * x * (1.0 - x);
+        (2.0 - loss) / (2.0 + loss)
+    }
+}
+
 /// Longitudinal string motion driven by the transverse vibration
 /// (tension modulation): the source of the "phantom" partials at sums of
 /// transverse partial frequencies and of the longitudinal mode ring.
@@ -105,8 +175,8 @@ struct Longitudinal {
     /// cos(pi x / L) at the quadrature points (left / right of the hammer).
     cl: Vec<f32>,
     cr: Vec<f32>,
-    /// First longitudinal mode (complex one-pole), 0 if out of band.
-    mode_on: bool,
+    /// Radiated share of the first longitudinal mode (complex one-pole).
+    mode_share: f64,
     pr: f64,
     pi: f64,
     sr: f64,
@@ -135,6 +205,7 @@ pub struct Voice {
     pub light: Vec<StringDesign>,
     /// Which of the two the bank holds at the moment.
     pub is_light: bool,
+    pub(crate) has_light_design: bool,
     hammer_strings: usize,
     pub(crate) excitation_gain: f64,
     pol_leak: f64,
@@ -161,6 +232,10 @@ pub struct Voice {
     e_peak: f64,
     pitch_drive: f64,
     pitch_remaining: usize,
+    wave_energy: f64,
+    pitch_peak: f64,
+    energy_smoothing_samples: f64,
+    time_since_strike: f64,
     contact_texture: f64,
     texture_state: [f64; 2],
     texture_coefficients: [f64; 2],
@@ -201,9 +276,7 @@ pub struct Voice {
     pub direct_g: f64,
     pub direct_hp_c: f64,
     direct_lp_c: f64,
-    attack_radiation: f64,
-    attack_remaining: usize,
-    attack_duration: usize,
+    envelope: StrikeEnvelope,
     /// The key's bridge wave `Z sum(w_i a_i)` of the latest sample.
     pub bridge: f64,
     /// Timbre correction of the key (see `morph.rs`): one resonator per
@@ -276,11 +349,17 @@ impl Voice {
     pub(crate) fn with_hammer_table(fs: f64, key: KeyParams, max_ap: usize, max_bq: usize,
         tune_cents: f64, hammer_table: Option<Arc<[f64]>>) -> Voice {
         let b1 = key.rate_after / 8.686;
+        // Redistribute part of the broadband loss into flexural loss. At f1
+        // the two changes cancel to first order, while partial n loses an
+        // extra (n² - 1) times the transfer. Leave headroom for long decay
+        // settings and keep the original rate for the player's Decay knob.
+        let transfer = treble_transition(&key) * (0.40 * b1).min(3.0 / 8.686);
+        let b3 = key.b3 + transfer / (2.0 * PI * key.f1).powi(2);
         let losses = std::array::from_fn::<_, MAX_STRINGS, _>(|i| {
             // Small differences in wire and terminations give the three treble
             // strings different aftersounds even when their pitches lock.
             let loss = 1.0 + 3.0 * key.treble_weight * key.b_var[i];
-            design_loss(fs, key.f1, b1 * loss, key.b3 * loss)
+            design_loss(fs, key.f1, (b1 - transfer) * loss, b3 * loss)
         });
         let front_reflection = key.front_support.reflection(fs, key.f1);
         let budgets = [(max_ap, max_bq), (max_ap.min(LIGHT_AP), max_bq.min(LIGHT_BQ))];
@@ -323,7 +402,8 @@ impl Voice {
         };
         let strings = design(&designs[0].0);
         // (the same filter, if the key's full design is within the budget)
-        let light = if designs[1].0.cost() < designs[0].0.cost() { design(&designs[1].0) } else { strings.clone() };
+        let has_light_design = designs[1].0.cost() < designs[0].0.cost();
+        let light = if has_light_design { design(&designs[1].0) } else { strings.clone() };
         let damp_on = if key.damper_t60 > 0.0 { 10f64.powf(-3.0 / (key.damper_t60 * key.f1)) } else { 1.0 };
         let (zone, zf) = bridge_zone(key.midi);
         let quiet_limit = 2 * strings.iter().chain(&light).map(|w| w.nl + w.nr).max().unwrap() + 256;
@@ -351,11 +431,23 @@ impl Voice {
         // longitudinal modes are short lived (T60 ~ 0.07 s)
         let rl = (-100.0 / fs_l).exp();
         let (lpr, lpi) = (rl * th.cos(), rl * th.sin());
+        // The first axial mode can ring well above the note being played.
+        // Roll off its bridge radiation before the upper limit of the
+        // model, where the undamped peak sounds like a separate whistle.
+        let mode_limit = (0.2 * fs_l).min(8_200.0);
+        let mode_fade = 0.44 * mode_limit;
+        let mode_share = smooth_contact((mode_limit - key.f_long) / mode_fade);
+        // This reduced model drives one axial mode from the first string
+        // and scales it up for the whole unison. On the short upper strings
+        // that can produce a concentrated whistle at the axial frequency.
+        // Fade the force transferred to the board before the C♯6 cutoff.
+        let longitudinal_share = 1.0 - smooth_contact((key.midi as f64 - 77.0) / 8.0);
         let long = Longitudinal {
             on: false,
             stride,
-            coef: key.ea * stride as f64 / (4.0 * key.length * key.length * key.f1 * fs) * key.n_struck as f64,
-            mode_on: key.f_long < 0.2 * fs_l && key.f_long < 9000.0 && !cr.is_empty(),
+            coef: key.ea * stride as f64 / (4.0 * key.length * key.length * key.f1 * fs)
+                * key.n_struck as f64 * longitudinal_share,
+            mode_share,
             mode_gain: ((1.0 - lpr).powi(2) + lpi * lpi) / lpi,
             cl,
             cr,
@@ -393,6 +485,10 @@ impl Voice {
             e_peak: 0.0,
             pitch_drive: 0.0,
             pitch_remaining: 0,
+            wave_energy: 0.0,
+            pitch_peak: 0.0,
+            energy_smoothing_samples: fs * (1.0 / key.f1).max(0.004),
+            time_since_strike: f64::INFINITY,
             contact_texture: 0.0,
             texture_state: [0.0; 2],
             // Felt and wound wire radiate a softer contact transient in the bass.
@@ -406,6 +502,7 @@ impl Voice {
                 action: Action::new(key.bridge_pos),
                 keybed: StopPulse::default(),
                 keybed_body: StopPulse::default(),
+                key_return: StopPulse::default(),
                 backcheck: StopPulse::default(),
                 keybed_level: 0.0,
                 key_speed: 0.0,
@@ -443,15 +540,14 @@ impl Voice {
             direct_hp_c: 1.0 - (-2.0 * PI * 0.5 * key.f1 / fs).exp(),
             direct_lp_c: 1.0 - (-2.0 * PI * (2.5 * key.f1).clamp(400.0 + 540.0 * key.winding_mass_share, 6200.0)
                 * (1.0 - 0.20 * key.treble_weight) / fs).exp(),
-            attack_radiation: 0.0,
-            attack_remaining: 0,
-            attack_duration: (0.096 * fs).round() as usize,
+            envelope: StrikeEnvelope::default(),
             bridge: 0.0,
             morph: MorphBank::default(),
             morph_fade: 0.0,
             strings,
             light,
             is_light: false,
+            has_light_design,
             key,
         }
     }
@@ -539,25 +635,27 @@ impl Voice {
     pub(crate) fn hammer_moving(&self) -> bool {
         let h = &self.hammer;
         h.action.moving() || h.keybed.active() || h.keybed_body.active()
-            || h.backcheck.active() || self.grain_tail > 0.0
+            || h.key_return.active() || h.backcheck.active() || self.grain_tail > 0.0
     }
 
     pub(crate) fn strike_with_pedal(&mut self, v0: f64, v_key: f64, soft_depth: f64, action_gain: f64) {
         if !self.can_strike() {
-            self.held = true;
-            self.lift_damper();
+            self.hold_key();
             return;
         }
-        // A close string component can dominate the opening transient.
-        // Reduce its high partials more on gentle attacks, then return
-        // to the steady radiation as the soundboard response develops.
         let force = (v_key / 5.6).clamp(0.0, 1.0);
+        // A closely repeated stroke has less travel to build hammer speed.
+        // Blend back to the full stroke as the gap opens. A gentle stroke
+        // loses a larger fraction of its speed than a committed one.
+        let short_gap = smooth_contact((0.155 - self.time_since_strike) / 0.080);
+        let light_touch = 1.0 - smooth_contact((force - 0.20) / 0.50);
+        let repeat_speed = 1.0 - short_gap * (0.035 + 0.19 * light_touch);
+        self.time_since_strike = 0.0;
         let felt_bandwidth = (2700.0 + 3200.0 * self.key.bridge_pos)
             * (1.0 - 0.32 * self.key.winding_mass_share) * (0.45 + 0.65 * force.sqrt())
+            * (1.0 - 0.28 * treble_transition(&self.key))
             * (1.0 - 0.25 * soft_depth);
         self.texture_coefficients[1] = -(-2.0 * PI * felt_bandwidth * self.dt).exp_m1();
-        self.attack_radiation = self.key.treble_weight * (0.46 - 0.28 * force);
-        self.attack_remaining = 0;
         self.pitch_drive = ((force - 0.35) / 0.65).clamp(0.0, 1.0).powi(2);
         self.pitch_remaining = 0;
         self.texture_state = [0.0; 2];
@@ -578,7 +676,7 @@ impl Voice {
             .iter()
             .take_while(|felt| felt.stiffness > 0.0)
             .count();
-        self.hammer.action.strike(v0, 0.16 * action_gain);
+        self.hammer.action.strike(v0 * repeat_speed, 0.16 * action_gain);
         self.hammer.keybed_level = action_gain * v_key;
         self.hammer.key_speed = force;
         self.hammer.contact_samples = 0;
@@ -586,22 +684,26 @@ impl Voice {
         self.ys = [0.0; MAX_STRINGS];
         self.xi_prev = [0.0; MAX_STRINGS];
         self.f_prev = [0.0; MAX_STRINGS];
-        self.held = true;
+        self.hold_key();
         self.struck = true;
         self.lever = 1.0;
         self.morph_fade = 1.0;
         self.e_peak = 0.0;
         self.apply_lever();
-        self.lift_damper();
         self.active = true;
         self.quiet = 0;
-        self.long.on = self.key.midi <= 84 && self.long.coef > 0.0 && !self.long.cr.is_empty();
+        self.long.on = self.long.coef > 0.0 && !self.long.cr.is_empty();
         self.long.peak = 0.0;
         self.long.count = 0;
     }
 
-    pub(crate) fn set_contact_texture(&mut self, level: f64, grain: f64) {
-        self.contact_texture = level;
+    pub(crate) fn set_contact_texture(&mut self, level: f64, grain: f64, force: f64) {
+        // At light loads the felt stays in contact for several cycles of
+        // a short string. Reduce the contribution of fine surface variation
+        // to both the contact force and the sound radiated by the felt.
+        let short_string = smooth_contact((self.key.midi as f64 - 80.0) / 13.0);
+        let light_load = 1.0 - smooth_contact(force / 0.44);
+        self.contact_texture = level * (1.0 - 0.96 * short_string * light_load);
         self.attack_grain = grain;
     }
 
@@ -609,37 +711,58 @@ impl Voice {
         self.e_last.sqrt()
     }
 
+    pub(crate) fn resume_strings(&mut self, displacement: [f64; MAX_STRINGS]) {
+        self.ys = displacement.map(|y| y / self.excitation_gain);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contact_positions(&self) -> &[f64] {
+        &self.ys[..self.hammer_strings]
+    }
+
     pub(crate) fn tension_delay_reduction(&self) -> f32 {
-        if self.pitch_remaining == 0 || self.pitch_drive <= 0.0 {
+        if self.pitch_remaining == 0 || self.pitch_drive <= 0.0 || self.pitch_peak <= 0.0 {
             return 0.0;
         }
         let age = (self.pitch_remaining as f64 * self.dt / 0.11).clamp(0.0, 1.0);
-        let cents = 8.5 * self.pitch_drive * age * age;
-        let requested = (cents * (std::f64::consts::LN_2 / 1200.0) / (self.dt * self.key.f1)).min(0.25);
-        let mut safe_limit = requested;
-        for string in &self.strings {
-            let eta = string.eta;
-            let slope = 0.5 * (1.0 + eta) * (1.0 + eta);
-            if slope > 1e-6 && eta < 0.98 {
-                safe_limit = safe_limit.min((0.98 - eta) / slope);
-            } else {
-                safe_limit = 0.0;
-            }
-        }
-        safe_limit.max(0.0) as f32
+        let remaining_energy = self.wave_energy / self.pitch_peak;
+        let cents = 8.5 * self.pitch_drive * age * age * remaining_energy;
+        (cents * (std::f64::consts::LN_2 / 1200.0) / (self.dt * self.key.f1)).min(0.25) as f32
+    }
+
+    pub(crate) fn string_decay(&self) -> f32 {
+        (self.decay_gain * self.envelope.loop_gain()) as f32
     }
 
     pub(crate) fn direct_low_pass(&self) -> f64 {
-        let remaining = self.attack_remaining as f64 / self.attack_duration as f64;
-        self.direct_lp_c * (1.0 - self.attack_radiation * remaining * remaining)
+        self.direct_lp_c * (1.0 - self.envelope.shading * self.envelope.attack())
     }
 
-    pub(crate) fn set_release_velocity(&mut self, velocity: f64) {
+    pub(crate) fn direct_attack_pickup(&self) -> f32 {
+        (self.key.attack_pickup * self.envelope.attack_level * self.envelope.attack()) as f32
+    }
+
+    pub(crate) fn released_strike(&self) -> bool {
+        self.struck && !self.held
+    }
+
+    pub(crate) fn release_key(&mut self, velocity: f64, stop_level: f64) {
+        self.held = false;
         // A slowly returning key lets the felt settle onto the string over
         // a longer interval. Keep the eventual felt pressure pedal-driven.
         let seconds = 0.004 * 2.0_f64.powf(1.0 - 2.0 * velocity);
         self.damper_close_coefficient = (-(-self.dt / seconds).exp_m1()) as f32;
-        self.hammer.action.release(velocity);
+        let travel = self.hammer.action.release(velocity);
+        // The key reaches its upper cushion while the action is still
+        // returning. A slow return makes a broader, softer stop.
+        self.hammer.key_return.start(-stop_level, 0.004 - 0.002 * velocity, 0.45 * travel);
+    }
+
+    pub(crate) fn hold_key(&mut self) {
+        self.held = true;
+        // A repeated keystroke can catch the key before its upper stop.
+        self.hammer.key_return.cancel_pending();
+        self.lift_damper();
     }
 
     pub fn lift_damper(&mut self) {
@@ -677,13 +800,16 @@ impl Voice {
 
     /// Back to rest (the strings themselves: `Bank::clear_key`).
     pub fn reset(&mut self) {
-        self.attack_remaining = 0;
+        self.envelope = StrikeEnvelope::default();
+        self.wave_energy = 0.0;
         self.pitch_remaining = 0;
+        self.time_since_strike = f64::INFINITY;
         self.texture_state = [0.0; 2];
         self.grain_tail = 0.0;
         self.hammer.action.reset();
         self.hammer.keybed = StopPulse::default();
         self.hammer.keybed_body = StopPulse::default();
+        self.hammer.key_return = StopPulse::default();
         self.hammer.backcheck = StopPulse::default();
         self.struck = false;
         self.lever = self.symp_lever;
@@ -721,11 +847,24 @@ impl Voice {
         let dt = self.dt;
         let c_f = dt * self.inv2z;
         let h = &mut self.hammer;
+        // During a repetition the jack still drives the hammer for several
+        // milliseconds. Follow the strings even on the final drive sample.
+        if h.action.at_let_off() {
+            for i in 0..self.hammer_strings {
+                h.action.limit_launch_height(self.ys[i] + self.felt[i].clearance);
+            }
+        } else if h.action.driving() {
+            for i in 0..self.hammer_strings {
+                let l = i * KPB + k;
+                self.ys[i] += dt * (f64::from(a[l]) + f64::from(b[l])) / self.excitation_gain;
+            }
+        }
         let (height, check) = h.action.advance(dt, self.held);
         if check > 0.0 {
             h.backcheck.start(check, 0.0028, 0.0);
         }
-        let action_sound = h.keybed.step(dt) + h.keybed_body.step(dt) + h.backcheck.step(dt);
+        let action_sound = h.keybed.step(dt) + h.keybed_body.step(dt)
+            + h.backcheck.step(dt) + h.key_return.step(dt);
         if height.is_none() && self.grain_tail == 0.0 {
             return (0.0, action_sound as f32);
         }
@@ -792,9 +931,12 @@ impl Voice {
             }
             f[l] = (fi * self.excitation_gain) as f32;
         }
-        if h.action.react(dt, f_tot / h.mass, f_tot, still_touching) {
-            self.attack_remaining = self.attack_duration;
+        if let Some(speed) = h.action.react(dt, f_tot / h.mass, f_tot, still_touching) {
+            self.envelope = StrikeEnvelope::contact(&self.key, h, speed,
+                self.wave_energy / self.excitation_gain.powi(2));
             self.pitch_remaining = (0.11 / dt) as usize;
+            self.wave_energy = 0.0;
+            self.pitch_peak = 0.0;
             let delay = 0.0025 + 0.0065 * (1.0 - h.key_speed);
             h.keybed.start(0.84 * h.keybed_level, 0.0045 - 0.002 * h.key_speed, delay);
             let body_weight = ((self.key.midi as f64 - 68.0) / 40.0).clamp(0.0, 1.0);
@@ -815,8 +957,17 @@ impl Voice {
     /// bridge waves) and the latest bridge wave.
     pub fn account(&mut self, energy: f64, n: usize, bridge: f64) {
         self.bridge = bridge;
-        self.attack_remaining = self.attack_remaining.saturating_sub(n);
+        self.time_since_strike += n as f64 * self.dt;
+        self.envelope.age += n as f64 * self.dt;
         self.pitch_remaining = self.pitch_remaining.saturating_sub(n);
+        // Average over at least one period, even after tension has relaxed:
+        // a later hammer may meet these waves at any point in the cycle.
+        let samples = n as f64;
+        self.wave_energy += (energy - samples * self.wave_energy)
+            / (self.energy_smoothing_samples + samples);
+        if self.pitch_remaining > 0 && self.pitch_drive > 0.0 {
+            self.pitch_peak = self.pitch_peak.max(self.wave_energy);
+        }
         self.e_sum += energy;
         self.e_cnt += n;
         if self.e_cnt >= 64 {
@@ -889,11 +1040,11 @@ impl Voice {
         let t0 = t0 as f64 * lg.coef;
         let t1 = t1 as f64 * lg.coef;
         let mut f = t0;
-        if lg.mode_on {
+        if lg.mode_share > 0.0 {
             let (sr, si) = (lg.pr * lg.sr - lg.pi * lg.si + t1, lg.pi * lg.sr + lg.pr * lg.si);
             lg.sr = sr;
             lg.si = si;
-            f += 2.0 * (lg.mode_gain * si - t1);
+            f += 2.0 * lg.mode_share * (lg.mode_gain * si - t1);
         }
         // remove the slowly varying mean tension
         lg.hp_s = f + lg.hp_c * (lg.hp_s - f);
@@ -919,6 +1070,104 @@ mod concert_tests {
     use super::*;
     use crate::engine::Engine;
 
+    #[test]
+    fn transition_loss_is_finite_and_independent_of_render_rate() {
+        for midi in [24, 36, 60, 72, 84, 96, 108] {
+            let mut totals = Vec::new();
+            for (fs, frames) in [(44_100.0, 17), (48_000.0, 32), (96_000.0, 11)] {
+                let key = Unison::Acoustic.key_params(midi);
+                let mut v = Voice::new(fs, key, MAX_AP, MAX_BQ, 0.0);
+                v.strike(3.0);
+                v.envelope = StrikeEnvelope::contact(&v.key, &v.hammer, 3.0, 0.0);
+                let mut db = 0.0;
+                while v.envelope.age < 2.2 {
+                    let gain = v.envelope.loop_gain();
+                    assert!(gain > 0.0 && gain <= 1.0);
+                    db -= 20.0 * gain.log10() * v.key.f1 * frames as f64 / fs;
+                    v.account(0.0, frames, 0.0);
+                }
+                assert_eq!(v.string_decay(), 1.0);
+                assert_eq!(v.direct_attack_pickup(), 0.0);
+                if midi == 60 { assert!((4.0..4.6).contains(&db)); }
+                if midi >= 96 { assert_eq!(db, 0.0); }
+                totals.push(db);
+            }
+            assert!(totals.iter().all(|db| (db - totals[0]).abs() < 0.001));
+        }
+    }
+
+    #[test]
+    fn contact_starts_the_envelope_and_a_soft_repeat_respects_the_ringing_strings() {
+        let mut piano = Engine::with_unison(48_000.0, Unison::Acoustic);
+        let note = 84;
+        let i = note - MIDI_LO;
+        let mut play = |ringing: bool, touch: f64| {
+            piano.all_off();
+            assert_eq!(piano.voices[i].wave_energy, 0.0);
+            assert_eq!(piano.voices[i].direct_attack_pickup(), 0.0);
+            if ringing {
+                piano.set_pedal(true);
+                piano.note_on(note, 0.9);
+                for _ in 0..8 { piano.process(960); }
+                piano.note_off(note);
+                piano.process(480);
+            }
+            piano.note_on(note, touch);
+            assert_eq!(piano.voices[i].direct_attack_pickup(), 0.0);
+            for _ in 0..64 {
+                piano.process(32);
+                let v = &piano.voices[i];
+                if v.hammer.contact_samples > 0 {
+                    return (v.direct_attack_pickup(), v.envelope.attack_rate);
+                }
+                assert_eq!(v.direct_attack_pickup(), 0.0);
+            }
+            panic!("missing hammer contact");
+        };
+        let soft = play(false, 0.22);
+        let strong = play(false, 0.9);
+        let repeat = play(true, 0.22);
+        assert!(strong.0 > soft.0 && strong.1 > soft.1);
+        assert!(repeat.0 > 0.0 && repeat.0 < soft.0);
+    }
+
+    #[test]
+    fn axial_force_tapers_before_the_upper_register_cutoff() {
+        for fs in [44_100.0, 48_000.0, 96_000.0] {
+            let mut previous = 1.0;
+            for midi in [77, 82, 83, 84, 85] {
+                let key = Unison::Acoustic.key_params(midi);
+                let mut voice = Voice::new(fs, key, MAX_AP, MAX_BQ, 0.0);
+                let key = &voice.key;
+                let unscaled = key.ea * voice.long.stride as f64 * key.n_struck as f64
+                    / (4.0 * key.length * key.length * key.f1 * fs);
+                let share = voice.long.coef / unscaled;
+                match midi {
+                    77 => assert!((share - 1.0).abs() < 1e-12),
+                    82..=84 => assert!(share > 0.0 && share < previous && share < 0.35),
+                    _ => assert_eq!(share, 0.0),
+                }
+                previous = share;
+                voice.strike(2.0);
+                assert_eq!(voice.longitudinal_on(), midi <= 84);
+            }
+        }
+    }
+
+    #[test]
+    fn high_axial_modes_radiate_less_even_on_lower_keys() {
+        for fs in [44_100.0, 48_000.0, 96_000.0] {
+            let share = |midi| {
+                let key = Unison::Acoustic.key_params(midi);
+                Voice::new(fs, key, MAX_AP, MAX_BQ, 0.0).long.mode_share
+            };
+            assert_eq!(share(60), 1.0);
+            assert!(share(67) < 1.0 && share(67) > share(72));
+            assert!(share(72) > 0.0 && share(72) < 0.06);
+            assert_eq!(share(74), 0.0);
+        }
+    }
+
     fn string_loop_phase(voice: &Voice, string: &StringDesign, w: f64, nr: usize, eta: f64) -> f64 {
         let mut phase = w * (string.nl + nr) as f64 + ap_phase(eta, w)
             + loss_phase(string.loss_p, w) + voice.front_reflection.phase(w)
@@ -934,7 +1183,7 @@ mod concert_tests {
     #[test]
     fn fine_tuning_closes_the_string_loop_at_the_requested_pitch() {
         for fs in [44_100.0, 96_000.0] {
-            for midi in [21, 33, 44, 45, 69, 89, 108] {
+            for midi in [21, 33, 44, 45, 69, 82, 83, 84, 89, 108] {
                 let voice = Voice::new(fs, Unison::Acoustic.key_params(midi), MAX_AP, MAX_BQ, 0.0);
                 for string in voice.strings.iter().chain(&voice.light) {
                     for trim in [0.0, 0.01, 0.37, 0.99, 1.0] {
@@ -982,7 +1231,7 @@ mod concert_tests {
     #[test]
     fn string_loop_loss_increases_with_frequency_and_copper_winding() {
         for fs in [44_100.0, 48_000.0, 96_000.0] {
-            for midi in [36, 60, 96] {
+            for midi in [36, 60, 82, 83, 84, 96] {
                 let key = Unison::Acoustic.key_params(midi);
                 let voice = Voice::new(fs, key.clone(), MAX_AP, MAX_BQ, 0.0);
                 let decay = |f: f64, g: f64, p: f64| {
@@ -995,13 +1244,16 @@ mod concert_tests {
                     let upper = decay(3.0 * key.f1, s.loss_g, s.loss_p);
                     assert!(fundamental > 0.0 && intermediate > fundamental && upper > intermediate);
                 }
-                // Match the note's voicing and broadband loss to isolate the wrap term.
+                // Compare against the same wire without the winding or treble correction.
                 let bare_b3 = key_params(midi).b3 * acoustic_flexural_loss(midi);
                 let (g, p) = design_loss(fs, key.f1, key.rate_after / 8.686, bare_b3);
                 let first = &voice.strings[0];
                 let extra = |f| decay(f, first.loss_g, first.loss_p) - decay(f, g * (1.0 - p), p);
                 if key.winding_mass_share > 0.0 {
                     assert!(extra(3_000.0) > 2.0 && extra(key.f1).abs() < 0.02);
+                } else if (82..=84).contains(&midi) {
+                    assert!(extra(key.f1).abs() < 0.05);
+                    assert!(extra(2.0 * key.f1) > 4.0 && extra(3.0 * key.f1) > 10.0);
                 } else {
                     assert!(extra(3_000.0).abs() < 1e-8);
                 }
@@ -1054,6 +1306,35 @@ mod concert_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn large_bass_excursions_do_not_preload_the_felt_at_let_off() {
+        let mut v = Voice::new(48_000.0, Unison::Acoustic.key_params(21), MAX_AP, MAX_BQ, 0.0);
+        let still = [0.0; L];
+        let mut wave = [0.0; L];
+        v.strike(0.6);
+        v.resume_strings([-0.004; MAX_STRINGS]);
+        v.hammer_step(0, &still, &still, &mut wave);
+        assert!(wave[0] > 0.0 && wave[0] < 0.6, "first outgoing wave {}", wave[0]);
+    }
+
+    #[test]
+    fn tension_tracks_energy_loss_independently_of_key_gain() {
+        let measure = |gain: f64, ring: bool| {
+            let mut v = Voice::new(48_000.0, Unison::Acoustic.key_params(72), MAX_AP, MAX_BQ, 0.0);
+            v.strike(5.6);
+            v.pitch_remaining = 5280;
+            for i in 0..48 {
+                let energy = if ring || i < 12 { 32.0 * gain * gain } else { 0.0 };
+                v.account(energy, 32, 0.0);
+            }
+            v.tension_delay_reduction()
+        };
+        let sustained = measure(1.0, true);
+        assert!(sustained > 0.0);
+        assert_eq!(sustained, measure(0.5, true));
+        assert!(measure(1.0, false) < sustained * 0.02);
     }
 
     #[test]

@@ -41,13 +41,16 @@ targetTemplates:
         SKIP_INSTALL: YES
 targets:
   Piano:
+    productName: Ongaku-Piano
     templates: [NativePiano]
     type: application
     platform: iOS
     sources:
-      - Piano
+      - path: Piano
+        excludes: ["**/InfoPlist.strings"]
       - path: Vendor/BasicPitch
       - path: Vendor/AnimeJS
+        excludes: [anime.umd.min.js, sample-curves.cjs]
         buildPhase: resources
     dependencies:
       - target: PianoAU-iOS
@@ -56,21 +59,25 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.PhysicalPiano
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Piano
+        INFOPLIST_FILE: Piano-iOS-Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: "$(PRODUCT_NAME)"
+        PRODUCT_NAME: Ongaku-Piano
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         TARGETED_DEVICE_FAMILY: "1,2"
   Piano-macOS:
-    productName: Piano
+    productName: Ongaku-Piano
     templates: [NativePiano]
     type: application
     platform: macOS
     sources:
-      - Piano
+      - path: Piano
+        excludes: ["**/InfoPlist.strings"]
       - path: Vendor/BasicPitch
       - path: Vendor/AnimeJS
+        excludes: [anime.umd.min.js, sample-curves.cjs]
         buildPhase: resources
     dependencies:
       - target: PianoAU-macOS
@@ -79,8 +86,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.PhysicalPiano
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Piano
-        PRODUCT_NAME: Piano
+        INFOPLIST_KEY_CFBundleDisplayName: "$(PRODUCT_NAME)"
+        PRODUCT_NAME: Ongaku-Piano
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.music
         ENABLE_HARDENED_RUNTIME: YES
   PianoPerformanceTests:
@@ -91,6 +98,7 @@ targets:
       - Piano/Standalone/BasicPitchTranscription.swift
       - Piano/Standalone/MIDIFile.swift
       - Piano/Standalone/MIDIFilePlayer.swift
+      - Piano/Standalone/OutputSpectrumAnalyzer.swift
       - Piano/Standalone/PianoEventQueue.swift
       - Piano/Standalone/PianoPerformance.swift
       - Piano/PianoMIDI.swift

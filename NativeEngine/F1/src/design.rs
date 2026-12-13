@@ -203,6 +203,8 @@ pub fn direct_share(midi: usize) -> f64 {
 pub struct KeyParams {
     pub midi: usize,
     pub treble_weight: f64,
+    /// Extra nearby bridge radiation at the start of a struck note.
+    pub attack_pickup: f64,
     /// Pickup of differential motion at the outer pins of a string group.
     pub rocking_pickup: f64,
     /// Share of the linear density carried by the copper wrap in the acoustic scale.
@@ -325,11 +327,13 @@ fn apply_acoustic_wire(key: &mut KeyParams) {
     key.b_inh *= (wire_b / key.b_inh).powf(0.30);
 }
 
-/// Voicing of the flexural losses for the concert scale, before the
-/// additional loss from the winding.
+/// Register-dependent flexural loss before the winding contribution.
+/// Bound the bass boost to leave phase margin for the dispersion fit.
 pub(crate) fn acoustic_flexural_loss(midi: usize) -> f64 {
     interp(midi as f64, &[
-        (21.0, 1.18), (48.0, 1.32), (72.0, 1.30), (96.0, 1.15), (108.0, 1.08),
+        (21.0, 1.25), (36.0, 4.40), (46.0, 5.00), (55.0, 3.75),
+        (60.0, 1.30), (67.0, 0.27), (74.0, 0.55), (84.0, 0.90),
+        (89.0, 1.30), (94.0, 1.00), (108.0, 0.95),
     ], false)
 }
 
@@ -373,6 +377,12 @@ impl Unison {
             key.rate_after *= loss;
             key.treble_weight = interp(midi as f64,
                 &[(77.0, 0.0), (84.0, 0.55), (91.0, 1.0), (102.0, 0.95), (108.0, 0.8)], false);
+            // The upper-middle strings need more prompt radiation in the
+            // tonal core. Keep the bass and the shortest strings unchanged.
+            key.attack_pickup = interp(midi as f64, &[
+                (66.0, 0.0), (72.0, 0.42), (79.0, 1.35), (84.0, 1.30),
+                (90.0, 2.15), (94.0, 0.60), (97.0, 0.0),
+            ], false);
             // A shorter felt contact avoids cancelling the speaking fundamental
             // on very short strings. Keep a range of contact times with velocity.
             let head_relief = interp(midi as f64, &[(77.0, 0.0), (90.0, 0.10), (96.0, 0.12), (101.0, 0.22)], false);
@@ -381,13 +391,20 @@ impl Unison {
             ], false);
             key.hammer_mass *= (1.0 - head_relief) * head_mass;
             key.hammer_k *= 1.0 + 0.48 * key.winding_mass_share;
-            // Preserve the prompt transfer to the bridge. Give low partials
-            // a longer aftersound while raising the loss from wire flexure.
+            // Fit broadband aftersound and flexural loss separately from
+            // prompt transfer. Ease the early loss into the board where
+            // the new transition loss takes over in the middle register.
             let prompt_loss = key.rate_prompt - key.rate_after;
             key.rate_after *= interp(midi as f64, &[
-                (21.0, 0.90), (48.0, 0.82), (84.0, 0.78), (108.0, 0.85),
+                (21.0, 0.90), (36.0, 0.55), (46.0, 0.72), (55.0, 0.58),
+                (60.0, 1.55), (64.0, 1.36), (72.0, 0.99), (78.0, 0.96),
+                (84.0, 0.73), (89.0, 1.00), (93.0, 0.76), (98.0, 0.66),
+                (108.0, 0.75),
             ], false);
-            key.rate_prompt = key.rate_after + prompt_loss;
+            key.rate_prompt = key.rate_after + prompt_loss * interp(midi as f64, &[
+                (21.0, 1.0), (38.0, 0.85), (55.0, 0.65), (65.0, 0.63), (73.0, 1.0),
+                (91.0, 1.0), (96.0, 0.65), (108.0, 0.80),
+            ], false);
             key.b3 *= acoustic_flexural_loss(midi);
         }
         if matches!(self, Self::Acoustic) && key.n_struck > 1 {
@@ -543,6 +560,7 @@ pub fn key_params(midi: usize) -> KeyParams {
     KeyParams {
         midi,
         treble_weight: 0.0,
+        attack_pickup: 0.0,
         rocking_pickup: 0.0,
         winding_mass_share: 0.0,
         f1,

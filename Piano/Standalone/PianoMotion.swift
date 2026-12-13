@@ -1,4 +1,3 @@
-import JavaScriptCore
 import SwiftUI
 
 enum PianoMotion: String, CaseIterable {
@@ -28,40 +27,15 @@ enum PianoMotion: String, CaseIterable {
         return Animation(SampledAnimation(duration: duration, samples: samples))
     }
 
-    // Sample Anime.js once. Frame rendering and audio callbacks never enter JavaScript.
+    // Sampled offline by Vendor/AnimeJS/sample-curves.cjs. No JS runtime
+    // is required on the rendering thread or during application launch.
     @MainActor private static let curves: [Self: [Double]] = {
-        guard let url = Bundle.main.url(forResource: "anime.umd.min", withExtension: "js"),
-              let source = try? String(contentsOf: url, encoding: .utf8),
-              let context = JSContext() else { return [:] }
-        // JavaScriptCore has no browser or Node scheduling globals. Animations
-        // are paused and sampled explicitly, so no timer callbacks are needed.
-        let now: @convention(block) () -> Double = { ProcessInfo.processInfo.systemUptime * 1000 }
-        context.setObject(now, forKeyedSubscript: "pianoNow" as NSString)
-        context.evaluateScript("""
-            globalThis.performance = { now: pianoNow };
-            globalThis.setTimeout = () => 0;
-            globalThis.clearTimeout = () => {};
-            """)
-        context.evaluateScript(source, withSourceURL: url)
-        guard let sample = context.evaluateScript("""
-            anime.engine.useDefaultMainLoop = false;
-            (ease => {
-                const target = { progress: 0 };
-                const animation = anime.animate(target, {
-                    progress: [0, 1], ease, duration: 1000, autoplay: false
-                });
-                const samples = Array.from({ length: 65 }, (_, index) => {
-                    animation.seek(index * 1000 / 64);
-                    return target.progress;
-                });
-                animation.cancel();
-                return samples;
-            })
-            """) else { return [:] }
-
+        guard let url = Bundle.main.url(forResource: "PianoMotion", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let samples = try? JSONDecoder().decode([String: [Double]].self, from: data) else { return [:] }
         var curves: [Self: [Double]] = [:]
         for motion in allCases {
-            if let values = sample.call(withArguments: [motion.easing])?.toArray() as? [Double],
+            if let values = samples[motion.easing],
                values.count == 65, values.first == 0, values.last == 1,
                values.allSatisfy({ $0.isFinite }) {
                 curves[motion] = values

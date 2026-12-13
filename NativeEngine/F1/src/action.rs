@@ -66,19 +66,35 @@ impl Action {
         !matches!(self.phase, Phase::Rest | Phase::Checked)
     }
 
+    pub(crate) fn driving(&self) -> bool {
+        self.phase == Phase::RepetitionDrive
+    }
+
+    pub(crate) fn at_let_off(&self) -> bool {
+        self.phase == Phase::Flight && self.elapsed == 0.0
+    }
+
+    /// A large bass excursion can meet the felt before nominal let-off.
+    /// Start at that surface rather than injecting a pre-compressed spring.
+    pub(crate) fn limit_launch_height(&mut self, surface: f64) {
+        self.position = self.position.min(surface - self.bend);
+    }
+
     pub(crate) fn can_strike(&self) -> bool {
         !matches!(
             self.phase,
             Phase::RepetitionDrive | Phase::Flight | Phase::Contact
-        ) || (self.phase == Phase::Flight && self.elapsed == 0.0)
+        ) || self.at_let_off()
     }
 
-    pub(crate) fn release(&mut self, velocity: f64) {
+    /// Return the modeled travel time for this key release.
+    pub(crate) fn release(&mut self, velocity: f64) -> f64 {
         self.return_time = 0.052 - 0.030 * velocity;
         if self.phase == Phase::Checked {
             self.phase = Phase::Return;
             self.elapsed = 0.0;
         }
+        self.return_time
     }
 
     pub(crate) fn strike(&mut self, speed: f64, check_level: f64) {
@@ -187,13 +203,15 @@ impl Action {
 
     /// Load the shaft's bending mode with part of the head's acceleration.
     /// As soon as the felt has separated, the action follows the return path.
+    /// Return head velocity just before the first impact, including shank flex.
     pub(crate) fn react(
         &mut self,
         dt: f64,
         acceleration: f64,
         force: f64,
         near_strings: bool,
-    ) -> bool {
+    ) -> Option<f64> {
+        let head_speed = self.velocity + self.bend_velocity;
         self.velocity -= dt * acceleration;
         self.bend_velocity -= 0.14 * dt * acceleration;
         let first_contact = self.phase == Phase::Flight && force > 0.0;
@@ -205,7 +223,7 @@ impl Action {
         {
             self.phase = Phase::Rebound;
         }
-        first_contact
+        first_contact.then_some(head_speed)
     }
 }
 
@@ -226,6 +244,12 @@ impl StopPulse {
 
     pub(crate) fn active(&self) -> bool {
         self.level != 0.0 && self.time < self.duration
+    }
+
+    pub(crate) fn cancel_pending(&mut self) {
+        if self.time <= 0.0 {
+            self.level = 0.0;
+        }
     }
 
     pub(crate) fn step(&mut self, dt: f64) -> f64 {

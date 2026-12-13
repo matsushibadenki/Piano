@@ -172,14 +172,91 @@ final class MIDIFileTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(midi.events.last).time, 43 * frameDuration, accuracy: 1.0 / 2_048)
     }
 
+    func testTrackNamesAndHandSoloPreserveSharedNotesAndPedals() throws {
+        func namedTrack(_ name: String, events: [UInt8]) -> [UInt8] {
+            [0, 0xFF, 0x03, UInt8(name.utf8.count)] + Array(name.utf8) + events + [0, 0xFF, 0x2F, 0]
+        }
+        let midi = try MIDIFile(name: "Hands", data: file(format: 1, tracks: [
+            namedTrack("R.H. Piano", events: [0, 0x90, 60, 96, 0x83, 0x60, 0x80, 60, 48]),
+            namedTrack("左手", events: [0x78, 0x90, 60, 80, 0x83, 0x60, 0x80, 60, 32]),
+            namedTrack("Piano 3", events: [0, 0x90, 72, 75, 0x78, 0x80, 72, 0]),
+            namedTrack("Pedals", events: [0, 0xB0, 64, 63, 0x84, 0x58, 0xB0, 64, 0]),
+        ]))
+        XCTAssertEqual(midi.tracks.map(\.name), ["R.H. Piano", "左手", "Piano 3"])
+        XCTAssertEqual(midi.tracks.map(\.inferredHand), [.right, .left, .unassigned])
+        XCTAssertEqual(try midi.keys(before: 0.1), [60: .right, 72: .unassigned])
+        XCTAssertEqual(try midi.keys(before: 0.3), [60: [.left, .right]])
+        XCTAssertEqual(try midi.keys(before: 0.55), [60: .left])
+        let releases = midi.playback.filter {
+            if case .noteOff(60, _) = $0.event { return true }
+            return false
+        }
+        XCTAssertEqual(releases.count, 1)
+        XCTAssertEqual(try XCTUnwrap(releases.first).time, 0.625, accuracy: 0.0001)
+
+        let right = try midi.selectingHands(.init(playback: .right))
+        XCTAssertEqual(try right.keys(before: 0.3), [60: .right])
+        XCTAssertTrue(try right.keys(before: 0.55).isEmpty)
+        XCTAssertEqual(right.duration, midi.duration)
+        XCTAssertEqual(right.pedals(before: 0.55), midi.pedals(before: 0.55))
+        let noteOns = right.playback.compactMap { event -> Int? in
+            if case let .noteOn(note, _, _) = event.event { return note }
+            return nil
+        }
+        XCTAssertEqual(noteOns, [60])
+
+        let unnamed = try XCTUnwrap(midi.tracks.last)
+        let reassigned = try midi.selectingHands(.init(assignments: [unnamed.id: .left], playback: .left))
+        XCTAssertEqual(try reassigned.keys(before: 0.1), [72: .left])
+        XCTAssertEqual(try reassigned.keys(before: 0.3), [60: .left])
+        XCTAssertEqual(MIDIFile.Hand.inferred(from: "Left hand / Right hand"), .unassigned)
+        XCTAssertEqual(MIDIFile.Hand.inferred(from: "Piano_RightHand"), .right)
+    }
+
+    @MainActor
+    func testSoloSeekPreparesOnlySelectedHandAndColorsHeldKey() async throws {
+        func sustainedTrack(_ name: String, note: UInt8) -> [UInt8] {
+            let title = Array(name.utf8)
+            return [0, 0xFF, 0x03, UInt8(title.count)] + title + [
+                0x83, 0x60, 0x90, note, 90,
+                0x8B, 0x20, 0x80, note, 32,
+                0, 0xFF, 0x2F, 0,
+            ]
+        }
+        let midi = try MIDIFile(name: "Solo seek", data: file(format: 1, tracks: [
+            sustainedTrack("Left Hand", note: 48),
+            sustainedTrack("Right Hand", note: 72),
+            [0, 0xB0, 64, 64, 0x8F, 0, 0xB0, 64, 0, 0, 0xFF, 0x2F, 0],
+        ]))
+        let player = MIDIFilePlayer()
+        let ready = expectation(description: "Continuous pedal restored after solo seek")
+        let selection = MIDIFile.HandSelection(playback: .right)
+        func prepare(_ arrangement: MIDIFile, _ time: TimeInterval, _: MIDIFile.Speed) async -> Set<Int>? {
+            var history = MIDIFile.Resonance()
+            for event in arrangement.playback[..<arrangement.playbackIndex(at: time)] { history.apply(event) }
+            XCTAssertEqual(history.pressed, [72])
+            XCTAssertEqual(history.damper, 64.0 / 127)
+            return history.pressed
+        }
+        func receive(_ event: PianoMIDI) {
+            if case let .damper(value) = event, value == 64.0 / 127 { ready.fulfill() }
+        }
+        player.seek(midi, to: 0.7, selection: selection, release: {}, prepare: prepare, receive: receive, finished: {})
+        player.play(midi, selection: selection, prepare: prepare, receive: receive, finished: {})
+        await fulfillment(of: [ready], timeout: 2)
+        XCTAssertEqual(player.keyHands, [72: .right])
+        player.stop()
+        XCTAssertTrue(player.keyHands.isEmpty)
+    }
+
     func testFileNoteGateKeepsOverlappingNotesHeldUntilTheirLastRelease() {
         var notes = MIDIFile.NoteGate()
-        XCTAssertTrue(notes.passes(.press(channel: 0, note: 60, velocity: 75)))
-        XCTAssertTrue(notes.passes(.press(channel: 0, note: 60, velocity: 95)))
-        XCTAssertTrue(notes.passes(.press(channel: 1, note: 60, velocity: 80)))
+        XCTAssertTrue(notes.passes(.press(channel: 0, note: 60, velocity: 75.0 / 127)))
+        XCTAssertTrue(notes.passes(.press(channel: 0, note: 60, velocity: 95.0 / 127)))
+        XCTAssertTrue(notes.passes(.press(channel: 1, note: 60, velocity: 80.0 / 127)))
         XCTAssertTrue(notes.passes(.release(channel: 1, note: 60)))
         XCTAssertFalse(notes.passes(.release(channel: 0, note: 60)))
-        XCTAssertTrue(notes.passes(.damper(54)))
+        XCTAssertTrue(notes.passes(.damper(54.0 / 127)))
         XCTAssertTrue(notes.passes(.release(channel: 0, note: 60)))
         XCTAssertTrue(notes.passes(.panic))
     }
@@ -199,11 +276,14 @@ final class MIDIFileTests: XCTestCase {
         for (event, expected) in zip(midi.events, [0.0, 0.5, 1.5]) {
             XCTAssertEqual(event.time, expected, accuracy: 0.0001)
         }
-        guard case .press(channel: 0, note: 60, velocity: 100) = midi.events.first?.message,
-              case .damper(63) = midi.events.dropFirst().first?.message,
-              case .release(channel: 0, note: 60, velocity: 38) = midi.events.last?.message else {
+        guard case let .press(channel: 0, note: 60, velocity: attack) = midi.events.first?.message,
+              case let .damper(damper) = midi.events.dropFirst().first?.message,
+              case let .release(channel: 0, note: 60, velocity: release) = midi.events.last?.message else {
             return XCTFail("Unexpected note or pedal messages")
         }
+        XCTAssertEqual(attack, 100.0 / 127)
+        XCTAssertEqual(damper, 63.0 / 127)
+        XCTAssertEqual(release, 38.0 / 127)
     }
 
     func testRejectsUnsupportedAndPercussionOnlyFiles() {
@@ -217,8 +297,8 @@ final class MIDIFileTests: XCTestCase {
         let midi = try pedalSong()
         XCTAssertEqual(midi.duration, 3.0, accuracy: 0.0001)
         XCTAssertEqual(midi.pedals(before: 0), MIDIFile.Pedals())
-        XCTAssertEqual(midi.pedals(before: 1), MIDIFile.Pedals(damper: 63, soft: false))
-        XCTAssertEqual(midi.pedals(before: 1.25), MIDIFile.Pedals(damper: 63, soft: true))
+        XCTAssertEqual(midi.pedals(before: 1), MIDIFile.Pedals(damper: 63.0 / 127, soft: false))
+        XCTAssertEqual(midi.pedals(before: 1.25), MIDIFile.Pedals(damper: 63.0 / 127, soft: true))
         XCTAssertEqual(midi.pedals(before: 2), MIDIFile.Pedals())
         guard case .soft(true) = midi.events[midi.eventIndex(at: 1)].message else {
             return XCTFail("A seek must include events exactly at its destination")
@@ -235,18 +315,22 @@ final class MIDIFileTests: XCTestCase {
         func receive(_ message: PianoMIDI) { performance.receive(message, from: 0, send: send) }
         func release() { performance.disconnect(0, send: send) }
         var preparations: [TimeInterval] = []
-        func prepare(_ file: MIDIFile, _ time: TimeInterval) async -> Set<Int>? {
+        func prepare(_ file: MIDIFile, _ time: TimeInterval, _: MIDIFile.Speed) async -> Set<Int>? {
             preparations.append(time)
             var state = MIDIFile.Resonance()
             for event in file.playback[..<file.playbackIndex(at: time)] { state.apply(event) }
             return state.pressed
         }
         func waitForPreparation(_ count: Int) async {
-            for _ in 0..<100 where preparations.count < count { await Task.yield() }
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(1)
+            while (preparations.count < count || player.preparing) && clock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
         }
 
-        performance.receive(.damper(24), from: 7, send: send)
-        performance.receive(.press(channel: 0, note: 72, velocity: 80), from: 7, send: send)
+        performance.receive(.damper(24.0 / 127), from: 7, send: send)
+        performance.receive(.press(channel: 0, note: 72, velocity: 80.0 / 127), from: 7, send: send)
         events.removeAll()
         player.seek(midi, to: 1.25, release: release, prepare: prepare, receive: receive, finished: release)
         XCTAssertTrue(events.isEmpty)
@@ -312,7 +396,7 @@ final class MIDIFileTests: XCTestCase {
         let secondStarted = expectation(description: "Second preparation started")
         let ready = expectation(description: "Latest seek applied")
         var pending: [TimeInterval: CheckedContinuation<Set<Int>?, Never>] = [:]
-        func prepare(_ file: MIDIFile, _ time: TimeInterval) async -> Set<Int>? {
+        func prepare(_ file: MIDIFile, _ time: TimeInterval, _: MIDIFile.Speed) async -> Set<Int>? {
             await withCheckedContinuation { continuation in
                 pending[time] = continuation
                 if time == 0 { firstStarted.fulfill() } else { secondStarted.fulfill() }
@@ -344,6 +428,42 @@ final class MIDIFileTests: XCTestCase {
         XCTAssertFalse(midi.pedals(before: 0.5).sostenuto)
         XCTAssertTrue(midi.pedals(before: 1.0).sostenuto)
         XCTAssertFalse(midi.pedals(before: 1.1).sostenuto)
+    }
+
+    @MainActor
+    func testPlaybackSpeedScalesSongPositionAndPedalTiming() async throws {
+        let midi = try pedalSong()
+        let player = MIDIFilePlayer()
+        let clock = ContinuousClock()
+
+        for speed in [MIDIFile.Speed.tenth, .half, .triple] {
+            let pedal = expectation(description: "First pedal event at \(speed.rawValue)×")
+            var startedAt: ContinuousClock.Instant?
+            let offset = 0.45
+            func prepare(_ file: MIDIFile, _ time: TimeInterval, _ renderSpeed: MIDIFile.Speed) async -> Set<Int>? {
+                XCTAssertEqual(time, offset)
+                XCTAssertEqual(renderSpeed, speed)
+                return []
+            }
+            func receive(_ event: PianoMIDI) {
+                if case .damper(0) = event, startedAt == nil {
+                    startedAt = clock.now
+                } else if case .damper(63.0 / 127) = event, let startedAt {
+                    let elapsed = startedAt.duration(to: clock.now)
+                    let expected = Duration.seconds((0.5 - offset) / speed.rawValue)
+                    XCTAssertGreaterThan(elapsed, expected - .milliseconds(20))
+                    XCTAssertLessThan(elapsed, expected + .milliseconds(220))
+                    let time = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+                    XCTAssertEqual(player.currentPosition, offset + time * speed.rawValue, accuracy: 0.03)
+                    pedal.fulfill()
+                }
+            }
+            player.seek(midi, to: offset, speed: speed, release: {}, prepare: prepare,
+                        receive: receive, finished: {})
+            player.play(midi, speed: speed, prepare: prepare, receive: receive, finished: {})
+            await fulfillment(of: [pedal], timeout: 2)
+            player.stop()
+        }
     }
 
     private func pedalSong() throws -> MIDIFile {

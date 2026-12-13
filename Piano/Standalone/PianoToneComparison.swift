@@ -66,6 +66,12 @@ struct PianoToneComparison: Codable, Equatable {
         active = slot
     }
 
+    mutating func resetCurrent() {
+        // An unvisited slot still represents the pre-reset tone.
+        if other == nil { other = current }
+        current = PianoToneSettings()
+    }
+
     init(defaults: UserDefaults) {
         if let data = defaults.data(forKey: Self.storageKey),
            let saved = try? JSONDecoder().decode(Self.self, from: data) {

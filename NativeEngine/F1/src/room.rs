@@ -7,21 +7,131 @@ use crate::acoustics::{direct_origin, distance, AIR_SPEED, BOARD_SOURCES, LISTEN
 use crate::bank::CHUNK;
 use crate::simd::axpy;
 
-const ROOM: [f64; 3] = [9.6, 7.1, 3.9];
-/// Amplitude reflection coefficients for the low and high face of each axis.
-const SURFACES: [[f64; 2]; 3] = [[0.80, 0.82], [0.78, 0.84], [0.67, 0.76]];
-const PIANO_ORIGIN: [f64; 3] = [4.14, 2.64, 0.96];
 /// Nominal distance used to scale early reflection gains for the dry pickup.
 const EARLY_REFERENCE: f64 = 0.86;
-/// Reverberation time at low / high (4 kHz) frequencies [s].
-const T60_LO: f64 = 1.0;
-const T60_HI: f64 = 0.6;
-/// Diffuse-field energy relative to the direct sound at full amount [dB].
-const LATE_DB: f64 = -5.0;
 const NL: usize = 8;
 /// Number of feeds (directions in which the piano's radiation is known).
 pub const NF: usize = 4;
 const LINE_MS: [f64; NL] = [29.7, 34.3, 39.1, 43.9, 50.3, 56.9, 63.7, 71.3];
+
+struct RoomProfile {
+    dimensions: [f64; 3],
+    origin: [f64; 3],
+    /// Amplitude reflection coefficients for the low and high face of each axis.
+    surfaces: [[f64; 2]; 3],
+    early_cutoff: f64,
+    predelay: f64,
+    delay_scale: f64,
+    decay: f64,
+    high_decay_ratio: f64,
+    late_db: f64,
+}
+
+// Shoebox approximations. The nominal occupied decay and hall dimensions
+// anchor each model. Placement, reflection coefficients and diffusion are voiced.
+const PROFILES: [RoomProfile; 4] = [
+    RoomProfile {
+        dimensions: [9.6, 7.1, 3.9], origin: [4.14, 2.64, 0.96],
+        surfaces: [[0.80, 0.82], [0.78, 0.84], [0.67, 0.76]],
+        early_cutoff: 7000.0, predelay: 0.012, delay_scale: 1.0,
+        decay: 1.0, high_decay_ratio: 0.60, late_db: -5.0,
+    },
+    RoomProfile { // Vienna Musikverein
+        dimensions: [19.1, 48.9, 17.75], origin: [8.75, 3.5, 1.8],
+        surfaces: [[0.87, 0.82], [0.91, 0.70], [0.78, 0.90]],
+        early_cutoff: 7400.0, predelay: 0.026, delay_scale: 1.09,
+        decay: 2.05, high_decay_ratio: 0.68, late_db: -1.5,
+    },
+    RoomProfile { // Amsterdam Concertgebouw
+        dimensions: [29.0, 44.0, 17.5], origin: [13.6, 4.7, 2.0],
+        surfaces: [[0.86, 0.88], [0.88, 0.65], [0.70, 0.86]],
+        early_cutoff: 6200.0, predelay: 0.037, delay_scale: 1.22,
+        decay: 2.0, high_decay_ratio: 0.52, late_db: -3.0,
+    },
+    RoomProfile { // Boston Symphony Hall
+        dimensions: [22.86, 43.5, 18.59], origin: [10.5, 3.0, 1.7],
+        surfaces: [[0.81, 0.85], [0.89, 0.64], [0.76, 0.84]],
+        early_cutoff: 6800.0, predelay: 0.021, delay_scale: 1.15,
+        decay: 1.85, high_decay_ratio: 0.59, late_db: -4.0,
+    },
+];
+
+/// All networks are built off the render thread. Only audible rooms run.
+pub struct RoomReverb {
+    rooms: [Room; PROFILES.len()],
+    mix: [f32; PROFILES.len()],
+    selected: usize,
+    fade_step: f32,
+    pub quiet: bool,
+}
+
+impl RoomReverb {
+    pub fn new(fs: f64) -> Self {
+        Self {
+            rooms: std::array::from_fn(|i| Room::new(fs, &PROFILES[i])),
+            mix: [1.0, 0.0, 0.0, 0.0],
+            selected: 0,
+            fade_step: (1.0 / (0.045 * fs)) as f32,
+            quiet: true,
+        }
+    }
+
+    pub fn select(&mut self, index: usize) {
+        self.selected = index.min(PROFILES.len() - 1);
+        if self.quiet {
+            self.mix = std::array::from_fn(|i| if i == self.selected { 1.0 } else { 0.0 });
+        }
+    }
+
+    pub fn set_decay(&mut self, seconds: f64) {
+        for (room, profile) in self.rooms.iter_mut().zip(PROFILES.iter()) {
+            // Maintain the knob's previous range and place each hall's
+            // nominal decay at the studio's 1.0-second setting.
+            let decay = if seconds <= 1.0 {
+                0.25 + (profile.decay - 0.25) * ((seconds - 0.25) / 0.75)
+            } else {
+                profile.decay + (3.25 - profile.decay) * ((seconds - 1.0) / 2.25)
+            };
+            room.set_decay(decay);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        for room in &mut self.rooms { room.reset(); }
+        self.mix = std::array::from_fn(|i| if i == self.selected { 1.0 } else { 0.0 });
+        self.quiet = true;
+    }
+
+    pub fn process(&mut self, x: &[[f32; CHUNK]; NF], n: usize, audience: f32,
+        wl: &mut [f32; CHUNK], wr: &mut [f32; CHUNK]) {
+        if self.mix[self.selected] == 1.0 {
+            let room = &mut self.rooms[self.selected];
+            room.process(x, n, audience, wl, wr);
+            self.quiet = room.quiet;
+            return;
+        }
+        wl[..n].fill(0.0);
+        wr[..n].fill(0.0);
+        let speed = self.fade_step / (1.0 - self.mix[self.selected]);
+        self.quiet = true;
+        for (i, (room, mix)) in self.rooms.iter_mut().zip(&mut self.mix).enumerate() {
+            let target = if i == self.selected { 1.0 } else { 0.0 };
+            if *mix == 0.0 && target == 0.0 { continue; }
+            let (mut left, mut right) = ([0.0; CHUNK], [0.0; CHUNK]);
+            room.process(x, n, audience, &mut left, &mut right);
+            for sample in 0..n {
+                let blend = (speed * (sample + 1) as f32).min(1.0);
+                let gain = *mix + (target - *mix) * blend;
+                wl[sample] += gain * left[sample];
+                wr[sample] += gain * right[sample];
+            }
+            let blend = (speed * n as f32).min(1.0);
+            *mix = if blend == 1.0 { target } else { *mix + (target - *mix) * blend };
+            if *mix == 0.0 { room.reset(); }
+            self.quiet &= room.quiet;
+        }
+    }
+}
 
 struct Reflection {
     delay: usize,
@@ -29,7 +139,7 @@ struct Reflection {
     direction: usize,
 }
 
-pub struct Room {
+struct Room {
     /// One delay line per radiation direction of the piano.
     bufs: [Vec<f32>; NF],
     mask: usize,
@@ -42,6 +152,7 @@ pub struct Room {
     lines: [Vec<f32>; NL],
     pos: [usize; NL],
     fs: f64,
+    high_decay_ratio: f64,
     g: [f32; NL],
     b: [f32; NL],
     lp: [f32; NL],
@@ -52,11 +163,11 @@ pub struct Room {
 }
 
 impl Room {
-    pub fn new(fs: f64) -> Room {
-        let mut r = Room::build(fs);
+    fn new(fs: f64, profile: &RoomProfile) -> Room {
+        let mut r = Room::build(fs, profile);
         // Calibrate the diffuse level from the network's own impulse response.
         let mut e = 0.0f64;
-        let n = (2.5 * T60_LO * fs) as usize;
+        let n = (2.5 * profile.decay * fs) as usize;
         for i in 0..n {
             let x = if i == 0 { 1.0 } else { 0.0 };
             let (l, rr) = r.late([x; NF]);
@@ -64,17 +175,17 @@ impl Room {
         }
         r.reset();
         // the test impulse was coherent in all feeds; real feeds add in power
-        r.late_gain = (10f64.powf(LATE_DB / 10.0) / e).sqrt() as f32;
+        r.late_gain = (10f64.powf(profile.late_db / 10.0) / e).sqrt() as f32;
         r
     }
 
-    fn build(fs: f64) -> Room {
-        let taps = std::array::from_fn(|seat| build_reflections(fs, seat));
+    fn build(fs: f64, profile: &RoomProfile) -> Room {
+        let taps = std::array::from_fn(|seat| build_reflections(fs, seat, profile));
         let max_delay = taps.iter().flatten().flatten().map(|tap| tap.delay + 1).max().unwrap();
         // (a chunk is written before its reflections are read)
         let size = (max_delay + CHUNK + 2).next_power_of_two();
-        let lines = LINE_MS.map(|ms| vec![0.0; ((ms * 0.001 * fs).round() as usize) | 1]);
-        let pre = (0.012 * fs) as usize;
+        let lines = LINE_MS.map(|ms| vec![0.0; ((ms * profile.delay_scale * 0.001 * fs).round() as usize) | 1]);
+        let pre = (profile.predelay * fs) as usize;
         // Keep rendering across gaps between arrivals, including input that
         // has entered the longest feedback line but has yet to be heard.
         let quiet_hold = max_delay.max(pre + lines.iter().map(Vec::len).max().unwrap()) + CHUNK;
@@ -83,12 +194,13 @@ impl Room {
             mask: size - 1,
             wpos: 0,
             taps,
-            er_c: (-2.0 * std::f64::consts::PI * 7000.0 / fs).exp() as f32,
+            er_c: (-2.0 * std::f64::consts::PI * profile.early_cutoff / fs).exp() as f32,
             er_s: [0.0; 2],
             pre,
             lines,
             pos: [0; NL],
             fs,
+            high_decay_ratio: profile.high_decay_ratio,
             g: [0.0; NL],
             b: [0.0; NL],
             lp: [0.0; NL],
@@ -97,7 +209,7 @@ impl Room {
             tail: 0,
             quiet: true,
         };
-        room.set_decay(T60_LO);
+        room.set_decay(profile.decay);
         room
     }
 
@@ -107,7 +219,7 @@ impl Room {
         for i in 0..NL {
             let log_gain = -3.0 * self.lines[i].len() as f64 / (self.fs * seconds);
             let lo = 10f64.powf(log_gain);
-            let hi = 10f64.powf(log_gain * T60_LO / T60_HI);
+            let hi = 10f64.powf(log_gain / self.high_decay_ratio);
             let rho2 = (hi / lo).powi(2);
             let k = 1.0 - rho2 * wc.cos();
             self.g[i] = lo as f32;
@@ -223,8 +335,8 @@ impl Room {
     }
 }
 
-fn build_reflections(fs: f64, seat: usize) -> [Vec<Reflection>; 2] {
-    let into_room = |point: [f64; 3]| std::array::from_fn(|axis| point[axis] + PIANO_ORIGIN[axis]);
+fn build_reflections(fs: f64, seat: usize, profile: &RoomProfile) -> [Vec<Reflection>; 2] {
+    let into_room = |point: [f64; 3]| std::array::from_fn(|axis| point[axis] + profile.origin[axis]);
     let source = into_room(BOARD_SOURCES[1]);
     // Use the same time origin as the cabinet and lid paths for this seat.
     let direct = direct_origin(seat);
@@ -239,10 +351,10 @@ fn build_reflections(fs: f64, seat: usize) -> [Vec<Reflection>; 2] {
                         continue;
                     }
                     let indices = [x, y, z];
-                    let point = std::array::from_fn(|axis| image(source[axis], ROOM[axis], indices[axis]));
+                    let point = std::array::from_fn(|axis| image(source[axis], profile.dimensions[axis], indices[axis]));
                     let length = distance(point, listener);
                     let samples = ((length - direct) * fs / AIR_SPEED).max(1.0);
-                    let gain = (EARLY_REFERENCE / length) * indices.iter().zip(SURFACES)
+                    let gain = (EARLY_REFERENCE / length) * indices.iter().zip(profile.surfaces)
                         .map(|(&index, [low, high])| match index {
                             -2 | 2 => low * high,
                             -1 => low,
@@ -277,10 +389,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hall_profiles_change_arrivals_and_switch_without_leaving_old_state() {
+        let mut reverb = RoomReverb::new(48_000.0);
+        let input = [[1.0; CHUNK]; NF];
+        let silence = [[0.0; CHUNK]; NF];
+        let (mut left, mut right) = ([0.0; CHUNK], [0.0; CHUNK]);
+        let signature = |room: &Room| {
+            (room.taps[0][0][0].delay, room.lines[0].len(), room.g[0], room.b[0])
+        };
+        for i in 0..PROFILES.len() {
+            for other in &reverb.rooms[..i] {
+                assert_ne!(signature(&reverb.rooms[i]), signature(other));
+            }
+        }
+        reverb.process(&input, CHUNK, 0.5, &mut left, &mut right);
+        for (index, blocks) in [(1, 5), (2, 3), (3, 80)] {
+            reverb.select(index);
+            for _ in 0..blocks {
+                reverb.process(&silence, CHUNK, 0.5, &mut left, &mut right);
+                assert!((reverb.mix.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+                assert!(left.iter().chain(&right).all(|x| x.is_finite()));
+            }
+        }
+        assert_eq!(reverb.mix, [0.0, 0.0, 0.0, 1.0]);
+        assert!(reverb.rooms[..3].iter().all(|room| room.quiet));
+    }
+
+    #[test]
     fn changing_decay_changes_the_late_impulse_tail() {
         let tail = |seconds: f64| {
             let fs = 48_000.0;
-            let mut room = Room::new(fs);
+            let mut room = Room::new(fs, &PROFILES[0]);
             room.set_decay(seconds);
             let mut energy = 0.0;
             for i in 0..48_000 {
@@ -295,7 +434,7 @@ mod tests {
     #[test]
     fn listener_positions_change_early_arrivals_and_blend_into_one_tail() {
         for fs in [44_100.0, 48_000.0, 96_000.0] {
-            let mut room = Room::build(fs);
+            let mut room = Room::build(fs, &PROFILES[0]);
             let mut impulse = |seat| {
                 room.reset();
                 let frames = (0.15 * fs) as usize;

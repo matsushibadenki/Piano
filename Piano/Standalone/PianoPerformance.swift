@@ -25,7 +25,7 @@ struct PianoPerformance {
     private var touches: Set<Int> = []
     private var accessibilityNotes: [Int: UUID] = [:]
     private var midiKeys: Set<MIDIKey> = []
-    private var midiDampers: [MIDIEndpointRef: Int] = [:]
+    private var midiDampers: [MIDIEndpointRef: Float] = [:]
     private var midiSoftPedals: Set<MIDIEndpointRef> = []
 
     var pressed: Set<Int> {
@@ -33,7 +33,7 @@ struct PianoPerformance {
     }
 
     var damper: Float {
-        max(Float(pedal) / 100, Float(midiDampers.values.max() ?? 0) / 127)
+        max(Float(pedal) / 100, midiDampers.values.max() ?? 0)
     }
 
     private var soft: Bool { softPedal || !midiSoftPedals.isEmpty }
@@ -41,7 +41,7 @@ struct PianoPerformance {
     /// Endpoint zero belongs to the file. Only live pedals are overlaid on its renderer.
     var livePedals: PianoPedals {
         let midiDamper = midiDampers.lazy.filter { $0.key != 0 }.map(\.value).max() ?? 0
-        return PianoPedals(damper: max(Float(pedal) / 100, Float(midiDamper) / 127),
+        return PianoPedals(damper: max(Float(pedal) / 100, midiDamper),
                            soft: softPedal || midiSoftPedals.contains { $0 != 0 },
                            sostenuto: localSostenuto || midiSostenutos.contains { $0 != 0 })
     }
@@ -95,10 +95,10 @@ struct PianoPerformance {
         switch event {
         case let .press(channel, note, velocity):
             midiKeys.insert(MIDIKey(source: source, channel: channel, note: note))
-            send(.noteOn(note, velocity: Float(velocity) / 127, soft: soft))
+            send(.noteOn(note, velocity: velocity, soft: soft))
         case let .release(channel, note, velocity):
             if midiKeys.remove(MIDIKey(source: source, channel: channel, note: note)) != nil {
-                releaseIfUnheld(note, velocity: velocity.map { Float($0) / 127 } ?? 0.5, send: send)
+                releaseIfUnheld(note, velocity: velocity ?? 0.5, send: send)
             }
         case let .damper(value):
             midiDampers[source] = value

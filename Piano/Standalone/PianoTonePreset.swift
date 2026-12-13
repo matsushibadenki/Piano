@@ -55,6 +55,10 @@ struct PianoTonePreset: Transferable, Sendable {
         // Older presets retain the voicing they had before these controls existed.
         tone.fillMissingControl(.warmth, percent: 0)
         tone.fillMissingControl(.attackGrain, percent: 0)
+        tone.fillMissingControl(.quietCompensation, percent: 0)
+        for gain in [PianoParameter.eqBass, .eqMid, .eqHigh] {
+            tone.fillMissingControl(gain, percent: 50)
+        }
         self.init(tone: tone)
     }
 

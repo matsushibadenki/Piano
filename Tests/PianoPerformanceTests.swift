@@ -1,3 +1,4 @@
+import CoreMIDI
 import XCTest
 
 final class PianoPerformanceTests: XCTestCase {
@@ -6,8 +7,8 @@ final class PianoPerformanceTests: XCTestCase {
         var events: [PianoEvent] = []
         piano.updateTouches([60], send: { events.append($0) })
         let token = piano.beginAccessibleNote(60, send: { events.append($0) })
-        piano.receive(.press(channel: 1, note: 60, velocity: 1), from: 10, send: { events.append($0) })
-        piano.receive(.press(channel: 2, note: 60, velocity: 127), from: 20, send: { events.append($0) })
+        piano.receive(.press(channel: 1, note: 60, velocity: 1.0 / 127), from: 10, send: { events.append($0) })
+        piano.receive(.press(channel: 2, note: 60, velocity: 1), from: 20, send: { events.append($0) })
         piano.updateTouches([], send: { events.append($0) })
         piano.disconnect(10, send: { events.append($0) })
         piano.endAccessibleNote(60, token: token, send: { events.append($0) })
@@ -16,7 +17,7 @@ final class PianoPerformanceTests: XCTestCase {
         XCTAssertTrue(events.contains(.noteOn(60, velocity: 1.0 / 127, soft: false)))
 
         events.removeAll()
-        piano.receive(.release(channel: 2, note: 60, velocity: 32), from: 20, send: { events.append($0) })
+        piano.receive(.release(channel: 2, note: 60, velocity: 32.0 / 127), from: 20, send: { events.append($0) })
         XCTAssertEqual(events, [.noteOff(60, velocity: 32.0 / 127)])
         XCTAssertTrue(piano.pressed.isEmpty)
     }
@@ -25,8 +26,8 @@ final class PianoPerformanceTests: XCTestCase {
         var piano = PianoPerformance()
         var events: [PianoEvent] = []
         piano.pedal = 32
-        piano.receive(.damper(101), from: 10) { events.append($0) }
-        piano.receive(.damper(80), from: 20) { events.append($0) }
+        piano.receive(.damper(101.0 / 127), from: 10) { events.append($0) }
+        piano.receive(.damper(80.0 / 127), from: 20) { events.append($0) }
         piano.receive(.soft(true), from: 10) { events.append($0) }
         piano.updateTouches([72]) { events.append($0) }
         piano.disconnect(10) { events.append($0) }
@@ -38,6 +39,54 @@ final class PianoPerformanceTests: XCTestCase {
             .damper(80.0 / 127), .softPedal(false), .damper(0.32),
             .noteOn(76, velocity: 0.6, soft: false)
         ])
+    }
+
+    func testUniversalPacketsPreserveVelocityAndIndependentGroupOwnership() throws {
+        var piano = PianoPerformance()
+        var events: [PianoEvent] = []
+        let attack = try ump([0x4192_3C00, 0x8A27_0000])
+        let secondGroup = try ump([0x4292_3C00, 0x8A28_0000])
+        let release = try ump([0x4182_3C00, 0x3221_0000])
+        let secondRelease = try ump([0x4282_3C00, 0x3222_0000])
+        for message in [attack, secondGroup, release] {
+            piano.receive(message, from: 1) { events.append($0) }
+        }
+        XCTAssertEqual(piano.pressed, [60])
+        XCTAssertEqual(events, [.noteOn(60, velocity: 0x8A27 / 65535.0, soft: false),
+                                .noteOn(60, velocity: 0x8A28 / 65535.0, soft: false)])
+        piano.receive(secondRelease, from: 1) { events.append($0) }
+        XCTAssertEqual(events.last, .noteOff(60, velocity: 0x3222 / 65535.0))
+        XCTAssertTrue(piano.pressed.isEmpty)
+    }
+
+    func testUMPContinuousPedalAndExactSwitchThreshold() throws {
+        var piano = PianoPerformance()
+        var events: [PianoEvent] = []
+        for words: [UInt32] in [[0x40B0_4000, 0x8000_0000], [0x40B0_4000, 0x8010_0000],
+                                [0x40B0_4200, 0x7FFF_FFFF], [0x40B0_4200, 0x8000_0000],
+                                [0x40B0_4300, 0x8000_0000]] {
+            piano.receive(try ump(words), from: 1) { events.append($0) }
+        }
+        XCTAssertEqual(events, [.damper(0.5), .damper(0.5 + 1.0 / 4096),
+                                .sostenuto(true), .softPedal(true)])
+        let legacy = try ump([0x2090_3C00], protocolID: ._1_0)
+        guard case .release(channel: 0, note: 60, velocity: nil) = legacy else {
+            return XCTFail("A MIDI 1.0 zero-velocity note-on must release the key")
+        }
+    }
+
+    private func ump(_ words: [UInt32], protocolID: MIDIProtocolID = ._2_0) throws -> PianoMIDI {
+        var list = MIDIEventList()
+        let capacity = MemoryLayout<MIDIEventList>.size
+        let packet = MIDIEventListInit(&list, protocolID)
+        _ = MIDIEventListAdd(&list, capacity, packet, 0, words.count, words)
+        var parsed: PianoMIDI?
+        withUnsafeMutablePointer(to: &parsed) { storage in
+            MIDIEventListForEachEvent(&list, { context, _, message in
+                context?.assumingMemoryBound(to: Optional<PianoMIDI>.self).pointee = PianoMIDI(ump: message)
+            }, UnsafeMutableRawPointer(storage))
+        }
+        return try XCTUnwrap(parsed)
     }
 
     func testDelayedAccessibilityReleaseAfterResetDoesNotStopNewStrike() {

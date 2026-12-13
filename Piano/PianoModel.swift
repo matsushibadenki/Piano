@@ -40,7 +40,12 @@ final class PianoModel {
         piano_f1_set_parameter(handle, parameter.rawValue, percent / 100)
     }
 
-    func render(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, frames: UInt32) {
-        piano_f1_render(handle, left, right, frames)
+    func render(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, frames: UInt32,
+                peaks: UnsafeMutablePointer<PianoF1SignalPeaks>? = nil) {
+        if let peaks {
+            piano_f1_render_monitored(handle, left, right, frames, peaks)
+        } else {
+            piano_f1_render(handle, left, right, frames)
+        }
     }
 }

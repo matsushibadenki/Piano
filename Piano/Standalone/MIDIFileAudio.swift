@@ -34,6 +34,7 @@ private actor FileInstrumentPool {
 private final class FileRender: @unchecked Sendable {
     let instrument: FileInstrument
     private let events: [MIDIFile.PlaybackEvent]
+    private let framesPerSongSecond: Double
     private var frame: Int
     private var next: Int
     private var pedals = PianoPedals()
@@ -42,12 +43,15 @@ private final class FileRender: @unchecked Sendable {
     private let endFrame: Int
     private var tailFrames: Int
 
-    init(instrument: FileInstrument, file: MIDIFile, start: TimeInterval, tone: PianoToneSettings) throws {
+    init(instrument: FileInstrument, file: MIDIFile, start: TimeInterval,
+         speed: MIDIFile.Speed, tone: PianoToneSettings) throws {
         self.instrument = instrument
         events = file.playback
-        let origin = max(0, start - 4.0)
-        frame = Int((origin * instrument.rate).rounded())
-        endFrame = Int((file.duration * instrument.rate).rounded())
+        let framesPerSongSecond = instrument.rate / speed.rawValue
+        self.framesPerSongSecond = framesPerSongSecond
+        let origin = max(0, start - 4.0 * speed.rawValue)
+        frame = Int((origin * framesPerSongSecond).rounded())
+        endFrame = Int((file.duration * framesPerSongSecond).rounded())
         tailFrames = Int(instrument.rate * 5)
         next = file.playbackIndex(at: origin)
         instrument.model.releaseAll()
@@ -68,7 +72,7 @@ private final class FileRender: @unchecked Sendable {
             if index.isMultiple(of: 256) { try Task.checkCancellation() }
             history.apply(events[index])
         }
-        history.seed(at: origin) { apply($0, keyLevel: tone.keyLevel) }
+        history.seed(at: origin, speed: speed) { apply($0, keyLevel: tone.keyLevel) }
         let boundary = file.playbackIndex(at: start)
         for index in next..<boundary { history.apply(events[index]) }
         pressed = history.pressed
@@ -84,7 +88,7 @@ private final class FileRender: @unchecked Sendable {
     var initialKeys: Set<Int> { pressed }
     var finished: Bool { next == events.count && tailFrames <= 0 }
 
-    private func atFrame(_ time: TimeInterval) -> Int { Int((time * instrument.rate).rounded()) }
+    private func atFrame(_ time: TimeInterval) -> Int { Int((time * framesPerSongSecond).rounded()) }
 
     func setLivePedals(_ next: PianoPedals, capture: Bool) {
         if live == next { return }
@@ -122,7 +126,8 @@ private final class FileRender: @unchecked Sendable {
     }
 
     func render(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
-                frames: Int, limit: Int? = nil, keyLevel: (Int) -> Float) {
+                frames: Int, limit: Int? = nil, peaks: UnsafeMutablePointer<PianoF1SignalPeaks>? = nil,
+                keyLevel: (Int) -> Float) {
         let model = instrument.model
         let start = frame
         let end = start + frames
@@ -132,13 +137,13 @@ private final class FileRender: @unchecked Sendable {
             let onset = atFrame(event.time)
             if onset >= end { break }
             if onset > frame {
-                model.render(left + (frame - start), right + (frame - start), frames: UInt32(onset - frame))
+                model.render(left + (frame - start), right + (frame - start), frames: UInt32(onset - frame), peaks: peaks)
                 frame = onset
             }
             apply(event.event, keyLevel: keyLevel)
             next += 1
         }
-        model.render(left + (frame - start), right + (frame - start), frames: UInt32(end - frame))
+        model.render(left + (frame - start), right + (frame - start), frames: UInt32(end - frame), peaks: peaks)
         frame = end
         tailFrames -= max(0, end - max(start, endFrame))
         let fadeFrames = Int(0.025 * instrument.rate)
@@ -190,14 +195,15 @@ final class MIDIFileAudio: Sendable {
     }
 
     @MainActor
-    func start(_ file: MIDIFile, at time: TimeInterval, tone: PianoToneSettings) async -> Set<Int>? {
+    func start(_ file: MIDIFile, at time: TimeInterval, speed: MIDIFile.Speed,
+               tone: PianoToneSettings) async -> Set<Int>? {
         let (rate, generation) = state.withLock { ($0.rate, $0.generation) }
         guard let rate else { return nil }
         let task = Task.detached(priority: .userInitiated) { [pool] () -> FileRender? in
             guard let instrument = try? await pool.take(rate: rate) else { return nil }
             do {
                 try Task.checkCancellation()
-                return try FileRender(instrument: instrument, file: file, start: time, tone: tone)
+                return try FileRender(instrument: instrument, file: file, start: time, speed: speed, tone: tone)
             } catch {
                 await pool.store(instrument)
                 return nil
@@ -237,13 +243,20 @@ final class MIDIFileAudio: Sendable {
     }
 
     func render(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
-                frames: Int, parameters: PianoParameters) -> Bool {
+                frames: Int, parameters: PianoParameters,
+                peaks: UnsafeMutablePointer<PianoF1SignalPeaks>? = nil) -> Bool {
         state.withLockIfAvailable { state in
             guard let renderer = state.playback, !renderer.finished,
                   !state.fadingOut || state.gain > 0 else { return false }
             renderer.setLivePedals(state.live, capture: true)
             parameters.apply(to: renderer.instrument.model)
-            renderer.render(left, right, frames: frames, keyLevel: parameters.keyLevel)
+            var filePeaks = PianoF1SignalPeaks()
+            if peaks != nil {
+                renderer.render(left, right, frames: frames, peaks: &filePeaks, keyLevel: parameters.keyLevel)
+            } else {
+                renderer.render(left, right, frames: frames, keyLevel: parameters.keyLevel)
+            }
+            let startGain = state.gain
             let step = Float(1 / (0.012 * renderer.instrument.rate))
             if state.fadingOut ? state.gain > 0 : state.gain < 1 {
                 let increment = state.fadingOut ? -step : step
@@ -252,6 +265,12 @@ final class MIDIFileAudio: Sendable {
                     left[i] *= state.gain
                     right[i] *= state.gain
                 }
+            }
+            if let peaks {
+                let gain = max(startGain, state.gain)
+                peaks.pointee.string_drive = max(peaks.pointee.string_drive, filePeaks.string_drive * gain)
+                peaks.pointee.bridge_motion = max(peaks.pointee.bridge_motion, filePeaks.bridge_motion * gain)
+                peaks.pointee.soundboard_radiation = max(peaks.pointee.soundboard_radiation, filePeaks.soundboard_radiation * gain)
             }
             return true
         } ?? false

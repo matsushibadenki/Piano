@@ -1,0 +1,13 @@
+{
+  "info": {
+    "author": "xcode",
+    "version": 1
+  },
+  "images": [
+    {
+      "idiom": "universal",
+      "filename": "ConcertHall.jpg",
+      "scale": "1x"
+    }
+  ]
+}

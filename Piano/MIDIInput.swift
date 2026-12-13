@@ -14,7 +14,7 @@ final class MIDIInput {
         }
         guard status == noErr else { return }
         let inputStatus = MIDIInputPortCreateWithProtocol(client, "Piano Input" as CFString,
-                                                         ._1_0, &port) { [weak self] events, context in
+                                                         ._2_0, &port) { [weak self] events, context in
             let source = MIDIEndpointRef(UInt(bitPattern: context))
             var messages: [PianoMIDI] = []
             withUnsafeMutablePointer(to: &messages) { storage in
