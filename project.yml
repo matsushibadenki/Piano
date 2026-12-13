@@ -46,6 +46,7 @@ targets:
     platform: iOS
     sources:
       - Piano
+      - path: Vendor/BasicPitch
       - path: Vendor/AnimeJS
         buildPhase: resources
     dependencies:
@@ -68,6 +69,7 @@ targets:
     platform: macOS
     sources:
       - Piano
+      - path: Vendor/BasicPitch
       - path: Vendor/AnimeJS
         buildPhase: resources
     dependencies:
@@ -86,6 +88,7 @@ targets:
     platform: macOS
     sources:
       - Tests
+      - Piano/Standalone/BasicPitchTranscription.swift
       - Piano/Standalone/MIDIFile.swift
       - Piano/Standalone/MIDIFilePlayer.swift
       - Piano/Standalone/PianoEventQueue.swift

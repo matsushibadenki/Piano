@@ -128,3 +128,13 @@
 "Min vel." = "Min vel.";
 "Max vel." = "Max vel.";
 "Concert voicing" = "Concert voicing";
+
+"Audio to MIDI" = "Audio to MIDI";
+"Choose audio file" = "Choose audio file";
+"Converting audio to MIDI" = "Converting audio to MIDI";
+"Save MIDI file" = "Save MIDI file";
+"Choose an audio file that the app can read." = "Choose an audio file that the app can read.";
+"Choose an audio file up to 15 minutes long." = "Choose an audio file up to 15 minutes long.";
+"No playable notes were detected." = "No playable notes were detected.";
+"The audio could not be converted to MIDI." = "The audio could not be converted to MIDI.";
+"The MIDI file could not be saved." = "The MIDI file could not be saved.";

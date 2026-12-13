@@ -36,6 +36,7 @@ struct PianoView: View {
     @State private var midiFile: MIDIFile?
     @State private var isSoundTest = false
     @State private var scrubPosition: TimeInterval?
+    @State private var showingTranscription = false
     @State private var importingFile = false
     @State private var importKind = FileKind.midi
     @State private var midiImportFailed = false
@@ -130,6 +131,18 @@ struct PianoView: View {
 
     var body: some View {
         fileDialogs
+            .sheet(isPresented: $showingTranscription) {
+                AudioTranscriptionView(onPlay: { file in
+                    importTask?.cancel()
+                    importTask = nil
+                    stopFilePlayback()
+                    midiFile = file
+                    isSoundTest = false
+                    if audio.ready {
+                        filePlayer.play(file, prepare: prepareFile, receive: receiveFileEvent, finished: releaseFileInput)
+                    }
+                })
+            }
             .alert("Playing the piano", isPresented: $info) {
                 Button("OK", role: .cancel) {}
             } message: {
@@ -740,6 +753,7 @@ struct PianoView: View {
                 }
             }
             Button("Open MIDI file", systemImage: "folder") { chooseFile(.midi) }
+            Button("Audio to MIDI", systemImage: "waveform") { showingTranscription = true }
         } label: {
             Group {
                 if wavTask != nil {

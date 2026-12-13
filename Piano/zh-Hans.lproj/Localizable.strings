@@ -128,3 +128,13 @@
 "Min vel." = "最弱触键";
 "Max vel." = "最强触键";
 "Concert voicing" = "音乐会三角钢琴音色";
+
+"Audio to MIDI" = "音频转 MIDI";
+"Choose audio file" = "选择音频文件";
+"Converting audio to MIDI" = "正在将音频转换为 MIDI";
+"Save MIDI file" = "保存 MIDI 文件";
+"Choose an audio file that the app can read." = "请选择应用能够读取的音频文件。";
+"Choose an audio file up to 15 minutes long." = "请选择时长不超过 15 分钟的音频文件。";
+"No playable notes were detected." = "未检测到可播放的音符。";
+"The audio could not be converted to MIDI." = "无法将音频转换为 MIDI。";
+"The MIDI file could not be saved." = "无法保存 MIDI 文件。";

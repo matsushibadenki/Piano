@@ -128,3 +128,13 @@
 "Min vel." = "最弱打鍵";
 "Max vel." = "最強打鍵";
 "Concert voicing" = "グランドピアノの音色";
+
+"Audio to MIDI" = "音声をMIDIに変換";
+"Choose audio file" = "音声ファイルを選択";
+"Converting audio to MIDI" = "音声をMIDIに変換中";
+"Save MIDI file" = "MIDIファイルを保存";
+"Choose an audio file that the app can read." = "読み込み可能な音声ファイルを選択してください。";
+"Choose an audio file up to 15 minutes long." = "15分以内の音声ファイルを選択してください。";
+"No playable notes were detected." = "再生できる音符が検出されませんでした。";
+"The audio could not be converted to MIDI." = "音声をMIDIに変換できませんでした。";
+"The MIDI file could not be saved." = "MIDIファイルを保存できませんでした。";

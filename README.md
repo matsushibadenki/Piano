@@ -126,6 +126,18 @@ On Mac you can validate the registered instrument with:
 auval -v aumu PF01 LPno
 ```
 
+## Convert audio to MIDI
+
+Choose **Audio to MIDI** from the music-note menu in the standalone app, then select an audio file up to 15 minutes long. You can preview the conversion with the piano engine and save the result as a MIDI file. Single-instrument recordings give the clearest results.
+
+Conversion runs on the device with the Basic Pitch Core ML model bundled from `Vendor/BasicPitch`. The Swift decoder uses the source audio to refine attacks, releases and velocity. It checks closely spaced hits for a new attack and preserves the timing of the recording without snapping notes to a grid.
+
+## License
+
+Ongaku-Piano's original code is released under the [MIT License](LICENSE).
+
+Spotify's Basic Pitch model and the source code adapted for the Swift transcription pipeline are licensed under the [Apache License, Version 2.0](Vendor/BasicPitch/BasicPitch-LICENSE.txt). The app bundles the license and [Spotify notice](Vendor/BasicPitch/BasicPitch-NOTICE.txt). [Basic Pitch source revision](https://github.com/spotify/basic-pitch/tree/fa5997af0a8210982619003269994a1be25eddf3)
+
 ## Audio engine
 
 Piano includes the Rust DSP and calibration data from Physical Modeling Piano F1 by Yoshiyuki Koyanagi (@moutend), based on upstream commit `15f0f76`. [Upstream source](https://github.com/moutend/physical-modeling-piano-f1/tree/15f0f768c8c737563285d08383b635eb588b7589) · [MIT license](NativeEngine/F1/LICENSE)

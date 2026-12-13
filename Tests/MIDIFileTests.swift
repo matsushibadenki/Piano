@@ -1,6 +1,177 @@
 import XCTest
 
 final class MIDIFileTests: XCTestCase {
+    func testAcousticRepeatKeepsAttackIntervalsAndUsesReleaseAndVelocityEvidence() throws {
+        typealias Note = BasicPitchTranscription.Note
+        let starts = [12, 25, 41, 57]
+        let amplitudes = [0.13, 0.055, 0.17, 0.11]
+        var samples = [Float](repeating: 0, count: 72 * 256)
+        var onsets = [Float](repeating: 0, count: 72 * 88)
+        var notes: [Note] = []
+        for (index, start) in starts.enumerated() {
+            onsets[start * 88 + 48] = 0.9
+            notes.append(Note(start: start, end: index + 1 < starts.count ? starts[index + 1] : 68,
+                              pitch: 69, strength: 0.6))
+            for sample in 0..<1_850 {
+                let time = Double(sample) / 22_050
+                let phase = 2 * Double.pi * 440 * time
+                let envelope = min(1, time / 0.006) * exp(-time * 14)
+                samples[start * 256 + sample] = Float(amplitudes[index] * envelope * (sin(phase) + 0.5 * sin(2 * phase)))
+            }
+        }
+        let result = try BasicPitchTranscription.refineStrokes(notes, onsets: onsets, samples: samples)
+        XCTAssertEqual(result.map(\.start), starts)
+        XCTAssertTrue(result.allSatisfy { abs($0.attackOffset) < 0.7 })
+        let data = try BasicPitchTranscription.encode(result, duration: 1)
+        let midi = try MIDIFile(name: "Uneven repeats", data: data)
+        let presses = midi.events.filter { if case .press = $0.message { return true }; return false }
+        let releases = midi.events.filter { if case .release = $0.message { return true }; return false }
+        XCTAssertEqual(presses.count, 4)
+        XCTAssertEqual(releases.count, 4)
+        XCTAssertGreaterThan(try XCTUnwrap(presses.dropFirst().first).time - XCTUnwrap(releases.first).time, 0.010)
+        XCTAssertGreaterThan(result[2].strength, result[1].strength + 0.07)
+    }
+
+    func testFastRepeatsNeedANewAttackOrADipBetweenStrokes() throws {
+        typealias Note = BasicPitchTranscription.Note
+        let notes = [Note(start: 12, end: 18, pitch: 66, strength: 0.8),
+                     Note(start: 18, end: 30, pitch: 66, strength: 0.6)]
+        var frames = [Float](repeating: 0.60, count: 40 * 88)
+        var onsets = [Float](repeating: 0, count: frames.count)
+        onsets[12 * 88 + 45] = 0.89
+        onsets[18 * 88 + 45] = 0.47
+        var flux = [Float](repeating: 1, count: 40 * 4)
+        func refine() throws -> [Note] {
+            try BasicPitchTranscription.refineTiming(notes, frames: frames, onsets: onsets, flux: flux)
+        }
+        let continuous = try refine()
+        XCTAssertEqual(continuous.map(\.start), [12])
+        XCTAssertEqual(continuous.first?.end, 30)
+
+        flux[18 * 4 + 2] = 12
+        let repeated = try refine()
+        XCTAssertEqual(repeated.map(\.start), [12, 18])
+        XCTAssertEqual(repeated.last?.attackOffset ?? 0, 0.45, accuracy: 0.001)
+
+        flux[18 * 4 + 2] = 1
+        frames[16 * 88 + 45] = 0.15
+        XCTAssertEqual(try refine().map(\.start), [12, 18])
+    }
+
+    func testFastRunShortensOnlyTheFadingVoice() throws {
+        typealias Note = BasicPitchTranscription.Note
+        let notes = [Note(start: 10, end: 25, pitch: 61, strength: 0.7),
+                     Note(start: 10, end: 25, pitch: 59, strength: 0.8),
+                     Note(start: 17, end: 30, pitch: 63, strength: 0.7)]
+        var frames = [Float](repeating: 0.8, count: 40 * 88)
+        for frame in 17..<25 { frames[frame * 88 + 40] = 0.5 }
+        let onsets = [Float](repeating: 0, count: frames.count)
+        let result = try BasicPitchTranscription.refineTiming(notes, frames: frames, onsets: onsets)
+        let ends = Dictionary(uniqueKeysWithValues: result.map { ($0.pitch, $0.end) })
+        XCTAssertEqual(ends, [61: 20, 59: 25, 63: 30])
+    }
+
+    func testLeadingTransientRestoresTheStartOfARisingNote() throws {
+        let note = BasicPitchTranscription.Note(start: 24, end: 40, pitch: 69, strength: 0.6)
+        var frames = [Float](repeating: 0, count: 48 * 88)
+        var onsets = frames
+        for frame in 19..<40 { frames[frame * 88 + 48] = min(0.7, 0.25 + Float(frame - 19) * 0.06) }
+        onsets[19 * 88 + 48] = 0.86
+        onsets[24 * 88 + 48] = 0.54
+        var samples = [Float](repeating: 0, count: 48 * 256)
+        samples[19 * 256] = 0.8
+        let flux = try BasicPitchTranscription.spectralFlux(samples)
+        let result = try BasicPitchTranscription.refineTiming([note], frames: frames, onsets: onsets, flux: flux)
+        XCTAssertEqual(result.first?.start, 19)
+    }
+
+    func testTranscriptionUsesWaveformToDistinguishRepeatsAndRecoverShortStrokes() throws {
+        let frameCount = 140
+        let hop = 256
+        let rate = 22_050.0
+        let pitchCount = 88
+        var samples = [Float](repeating: 0, count: frameCount * hop)
+        var frames = [Float](repeating: 0, count: frameCount * pitchCount)
+        var onsets = frames
+
+        func index(_ frame: Int, _ note: Int) -> Int { frame * pitchCount + note - 21 }
+        func strike(_ note: Int, at frame: Int, samples duration: Int, level: Double, octave: Double) {
+            let start = frame * hop
+            let frequency = 440 * pow(2, Double(note - 69) / 12)
+            for sample in 0..<duration {
+                let elapsed = Double(sample) / rate
+                let phase = 2 * Double.pi * frequency * elapsed
+                let envelope = min(1, elapsed / 0.004) * exp(-elapsed * 3)
+                samples[start + sample] += Float(level * envelope * (sin(phase) + octave * sin(2 * phase)))
+            }
+        }
+        strike(59, at: 20, samples: 18_000, level: 0.06, octave: 0.36)
+        strike(78, at: 53, samples: 4_000, level: 0.10, octave: 0)
+        strike(59, at: 76, samples: 9_000, level: 0.12, octave: 0.45)
+        strike(64, at: 114, samples: 2_100, level: 0.12, octave: 0.45)
+
+        for frame in 20..<102 { frames[index(frame, 59)] = 0.64 }
+        for frame in 53..<68 { frames[index(frame, 78)] = 0.62 }
+        for frame in 114..<121 { frames[index(frame, 64)] = 0.29 }
+        onsets[index(20, 59)] = 0.95
+        onsets[index(53, 59)] = 0.70
+        onsets[index(53, 78)] = 0.93
+        onsets[index(76, 59)] = 0.42
+        onsets[index(114, 64)] = 0.83
+
+        let notes = try BasicPitchTranscription.decode(frames: frames, onsets: onsets, samples: samples)
+        let ordered = notes.sorted { $0.start < $1.start }
+        XCTAssertEqual(ordered.map(\.start), [20, 53, 76, 114])
+        XCTAssertEqual(ordered.map(\.pitch), [59, 78, 59, 64])
+    }
+
+    func testDenseTranscriptionKeepsAbsoluteTimingThroughTheLastNote() throws {
+        let frameDuration = 256.0 / 22_050
+        let notes = (0..<4_000).map { index in
+            BasicPitchTranscription.Note(start: index * 10, end: index * 10 + 12, pitch: 60, strength: 0.8)
+        }
+        let data = try BasicPitchTranscription.encode(notes, duration: 480)
+        let file = try MIDIFile(name: "Long transcription", data: data)
+        let expectedCount = notes.count * 2
+        XCTAssertEqual(file.events.count, expectedCount)
+        guard file.events.count == expectedCount else { return }
+        let tickDuration = 1.0 / 2_048
+        for (index, note) in notes.enumerated() {
+            let press = file.events[2 * index]
+            let release = file.events[2 * index + 1]
+            let expectedStart = Double(note.start) * frameDuration
+            let expectedEnd = index == notes.count - 1 ? Double(note.end) * frameDuration
+                : Double(notes[index + 1].start) * frameDuration - tickDuration
+            XCTAssertEqual(press.time, expectedStart, accuracy: TimeInterval(tickDuration))
+            XCTAssertEqual(release.time, expectedEnd, accuracy: TimeInterval(tickDuration))
+            guard case .press(_, 60, _) = press.message, case .release(_, 60, _) = release.message else {
+                return XCTFail("Incorrect note event order at stroke \(index)")
+            }
+        }
+    }
+
+    func testTranscriptionRefinesAttackAndTailWithoutSnappingToABeat() throws {
+        let pitchCount = 88
+        let pitch = 64
+        let frameDuration = 256.0 / 22_050
+        var frames = [Float](repeating: 0, count: 60 * pitchCount)
+        var onsets = frames
+        func index(_ frame: Int) -> Int { frame * pitchCount + pitch - 21 }
+        for frame in 12..<43 { frames[index(frame)] = 0.78 }
+        for frame in 43..<49 { frames[index(frame)] = 0.32 }
+        onsets[index(11)] = 0.50
+        onsets[index(12)] = 0.90
+        onsets[index(13)] = 0.80
+        let note = BasicPitchTranscription.Note(start: 12, end: 49, pitch: pitch, strength: 0.7)
+
+        let refined = try BasicPitchTranscription.refineTiming([note], frames: frames, onsets: onsets)
+        let data = try BasicPitchTranscription.encode(refined, duration: 1)
+        let midi = try MIDIFile(name: "Refined timing", data: data)
+        XCTAssertEqual(midi.events.count, 2)
+        XCTAssertEqual(try XCTUnwrap(midi.events.first).time, 12.3 * frameDuration, accuracy: 1.0 / 2_048)
+        XCTAssertEqual(try XCTUnwrap(midi.events.last).time, 43 * frameDuration, accuracy: 1.0 / 2_048)
+    }
+
     func testFileNoteGateKeepsOverlappingNotesHeldUntilTheirLastRelease() {
         var notes = MIDIFile.NoteGate()
         XCTAssertTrue(notes.passes(.press(channel: 0, note: 60, velocity: 75)))
