@@ -219,3 +219,33 @@
 "Hand assignment" = "Hand assignment";
 "Use track names" = "Use track names";
 "Track %lld" = "Track %lld";
+
+/* Pedal captions and control help */
+"Done" = "Done";
+"Damper" = "Damper";
+"Sostenuto" = "Sostenuto";
+"Soft" = "Soft";
+"Lift the dampers so released notes keep ringing." = "Lift the dampers so released notes keep ringing.";
+"Sustain only the notes held when you press this pedal." = "Sustain only the notes held when you press this pedal.";
+"Soften the tone of the next notes you play." = "Soften the tone of the next notes you play.";
+"Choose a concert grand voicing" = "Choose a concert grand voicing";
+"Assign this track to a hand" = "Assign this track to a hand";
+"Close track assignments" = "Close track assignments";
+"Close this message" = "Close this message";
+"Cancel conversion" = "Cancel conversion";
+"Close Audio to MIDI" = "Close Audio to MIDI";
+"Close local MIDI files" = "Close local MIDI files";
+"Open %@" = "Open %@";
+"Play %@" = "Play %@";
+"Playback speed: %@" = "Playback speed: %@";
+"Add %@ to the playlist" = "Add %@ to the playlist";
+"Select this piece. Double-click to play it." = "Select this piece. Double-click to play it.";
+"Select this piece." = "Select this piece.";
+"Play this note." = "Play this note.";
+"Show the player and playlist." = "Show the player and playlist.";
+"Adjust the piano sound and key levels." = "Adjust the piano sound and key levels.";
+"Adjust EQ, reverb, and other effects." = "Adjust EQ, reverb, and other effects.";
+"Show the output spectrum and signal levels." = "Show the output spectrum and signal levels.";
+"Play all MIDI tracks." = "Play all MIDI tracks.";
+"Play only the left-hand tracks." = "Play only the left-hand tracks.";
+"Play only the right-hand tracks." = "Play only the right-hand tracks.";

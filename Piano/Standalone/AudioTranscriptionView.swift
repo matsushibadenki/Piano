@@ -26,6 +26,7 @@ struct AudioTranscriptionView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(conversion != nil || adding)
                         .accessibilityIdentifier("transcription.choose")
+                        .help(Text("Choose audio file"))
 
                     if let source {
                         Text(verbatim: source)
@@ -36,6 +37,7 @@ struct AudioTranscriptionView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             ProgressView(value: progress) { Text("Converting audio to MIDI") }
                             Button("Cancel", role: .cancel) { conversion.cancel() }
+                                .help(Text("Cancel conversion"))
                         }
                     }
                     if let result {
@@ -62,6 +64,7 @@ struct AudioTranscriptionView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }.disabled(conversion != nil || adding)
+                        .help(Text("Close Audio to MIDI"))
                 }
             }
             #if os(iOS)
@@ -85,6 +88,7 @@ struct AudioTranscriptionView: View {
             }
             .alert("Audio to MIDI", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button("OK", role: .cancel) {}
+                    .help(Text("Close this message"))
             } message: {
                 if let errorMessage { Text(errorMessage) }
             }

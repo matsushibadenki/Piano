@@ -219,3 +219,33 @@
 "Hand assignment" = "担当する手";
 "Use track names" = "トラック名から割り当て";
 "Track %lld" = "トラック %lld";
+
+/* Pedal captions and control help */
+"Done" = "完了";
+"Damper" = "ダンパー";
+"Sostenuto" = "ソステヌート";
+"Soft" = "ソフト";
+"Lift the dampers so released notes keep ringing." = "ダンパーを上げ、鍵盤を離した後も音を響かせます。";
+"Sustain only the notes held when you press this pedal." = "ペダルを押した時点で弾いている音だけを伸ばします。";
+"Soften the tone of the next notes you play." = "次に弾く音を柔らかくします。";
+"Choose a concert grand voicing" = "グランドピアノの音色を選択";
+"Assign this track to a hand" = "このトラックを左手または右手に割り当て";
+"Close track assignments" = "トラック割り当てを閉じる";
+"Close this message" = "このメッセージを閉じる";
+"Cancel conversion" = "変換をキャンセル";
+"Close Audio to MIDI" = "音声からMIDIへの変換画面を閉じる";
+"Close local MIDI files" = "ローカルMIDIファイルの一覧を閉じる";
+"Open %@" = "%@を開く";
+"Play %@" = "%@を再生";
+"Playback speed: %@" = "再生速度 %@";
+"Add %@ to the playlist" = "%@をプレイリストに追加";
+"Select this piece. Double-click to play it." = "曲を選択します。ダブルクリックで再生します。";
+"Select this piece." = "この曲を選択します。";
+"Play this note." = "この音を鳴らします。";
+"Show the player and playlist." = "プレーヤーとプレイリストを表示します。";
+"Adjust the piano sound and key levels." = "ピアノの音色と鍵盤ごとの音量を調整します。";
+"Adjust EQ, reverb, and other effects." = "EQやリバーブなどのエフェクトを調整します。";
+"Show the output spectrum and signal levels." = "出力スペクトラムと各部の信号レベルを表示します。";
+"Play all MIDI tracks." = "すべてのMIDIトラックを再生します。";
+"Play only the left-hand tracks." = "左手に割り当てたトラックだけを再生します。";
+"Play only the right-hand tracks." = "右手に割り当てたトラックだけを再生します。";

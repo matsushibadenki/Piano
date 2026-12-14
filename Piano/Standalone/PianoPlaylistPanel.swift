@@ -25,12 +25,16 @@ struct PianoPlaylistPanel: View {
                 Spacer(minLength: 0)
                 Menu {
                     Button("Import MIDI", systemImage: "folder", action: onImport)
+                        .help(Text("Import MIDI"))
                     Menu("Demo pieces", systemImage: "music.note.list") {
                         ForEach(PianoDemo.repertoire) { demo in
-                            Button(demo.displayTitle(in: locale)) { onAddDemo(demo) }
+                            let title = demo.displayTitle(in: locale)
+                            Button(title) { onAddDemo(demo) }
                                 .disabled(entries.contains { $0.id == demo.id })
+                                .help(Text("Add \(title) to the playlist"))
                         }
                     }
+                    .help(Text("Demo pieces"))
                 } label: {
                     Image(systemName: "plus").frame(width: 44, height: 44)
                         .contentShape(Rectangle())
@@ -151,13 +155,21 @@ struct PianoPlaylistPanel: View {
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityAction { onSelect(entry) }
             .accessibilityAction(named: Text("Play MIDI file")) { onPlay(entry) }
+            #if os(macOS)
+            .help(Text("Select this piece. Double-click to play it."))
+            #else
+            .help(Text("Select this piece."))
+            #endif
 
             Menu {
                 Button("Move up", systemImage: "arrow.up") { onMove(entry, -1) }
                     .disabled(index == 0)
+                    .help(Text("Move up"))
                 Button("Move down", systemImage: "arrow.down") { onMove(entry, 1) }
                     .disabled(index == entries.count - 1)
+                    .help(Text("Move down"))
                 Button("Remove from playlist", systemImage: "trash", role: .destructive) { onRemove(entry) }
+                    .help(Text("Remove from playlist"))
             } label: {
                 Image(systemName: "ellipsis").frame(width: 44, height: 44)
                     .contentShape(Rectangle())

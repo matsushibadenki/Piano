@@ -23,6 +23,7 @@ struct LocalMIDIFiles: View {
                     Label("Browse Files", systemImage: "folder")
                 }
                 .accessibilityIdentifier("midi.browse")
+                .help(Text("Browse Files"))
 
                 ForEach(files, id: \.self) { url in
                     Button {
@@ -42,6 +43,7 @@ struct LocalMIDIFiles: View {
                         }
                         .frame(minHeight: 44)
                     }
+                    .help(Text("Open \(url.lastPathComponent)"))
                 }
 
                 if loaded && files.isEmpty {
@@ -53,6 +55,7 @@ struct LocalMIDIFiles: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: onClose)
+                        .help(Text("Close local MIDI files"))
                 }
             }
             .task(id: scenePhase) {

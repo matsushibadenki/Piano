@@ -44,8 +44,7 @@ To run the input and event queue regression tests, select **Product → Test** i
 Ongaku-Piano uses [Anime.js 5.0.0](https://github.com/juliangarnier/anime/releases/tag/v5.0.0) for the keyboard, control, and panel animation curves. SwiftUI reads the bundled curves offline and respects Reduce Motion. To regenerate the samples, run `node Vendor/AnimeJS/sample-curves.cjs` from the project root.
 
 - **Keyboard:** Mac displays all 88 keys, from A0 to C8. Click or drag across them to play. On iPhone and iPad, Player and Monitor show all 88 keys. Piano and Effects provide larger multitouch keys, octave arrows and a velocity fader. The keyboard stays at the bottom as you scroll the controls.
-- **Damper pedal:** The slider below the keys sets pedal travel from 0% to 100%. Its waveform button switches between fully released and fully depressed. Partial travel changes both note decay and sympathetic resonance.
-- **Soft pedal:** The speaker button above the keys engages una corda on the next notes. The **Soft pedal depth** knob sets the sideways hammer travel. At high settings the hammer clears the outer string of each trichord, which can still resonate through the bridge.
+- **Pedals:** The Damper, Sostenuto, and Soft switches share a row near the top of the Piano and Effects tabs. The damper fader sets travel from 0% to 100% for half-pedaling. Sostenuto holds the notes that are down when you engage it. Soft engages una corda on the next notes. The **Soft pedal depth** knob sets the sideways hammer travel.
 - **Sound controls:** The rotary knobs at the top of the instrument control the sound. Drag a knob vertically to adjust it, or double-click or double-tap it to restore its default. The app saves your settings.
 - **Languages:** Use the globe menu to choose English, Japanese, Simplified Chinese, or the system default.
 

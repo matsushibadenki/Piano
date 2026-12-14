@@ -156,7 +156,6 @@ struct PianoView: View {
                             .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 9))
                             .padding(8)
                             .accessibilityIdentifier("playlist.open")
-                            .help(Text("Open playlist"))
                         }
                     }
                 if showSidebar {
@@ -219,9 +218,9 @@ struct PianoView: View {
         ScrollView {
             VStack(spacing: Self.panelGap) {
                 editorHeader(width: width)
+                performanceStrip(width: width)
                 toneControls(tab, width: width, height: height)
                 if tab == .piano { keyLevelPanel }
-                performanceStrip(width: width)
             }
             .frame(width: width)
             .padding(.bottom, 4)
@@ -238,7 +237,6 @@ struct PianoView: View {
                 toneSelection
                 Spacer(minLength: 0)
                 iconButton("arrow.counterclockwise", label: "Reset parameters") { confirmingToneReset = true }
-                    .help(Text("Reset parameters"))
                 languageMenu
                 iconButton("info.circle", label: "Playing the piano") { info = true }
             }
@@ -248,8 +246,8 @@ struct PianoView: View {
     private func performanceStrip(width: CGFloat) -> some View {
         let layout = width < 760 ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 16))
         return layout {
-            controls
-            damperControl
+            keyboardControls
+            pedalControls
         }
     }
 
@@ -308,19 +306,20 @@ struct PianoView: View {
 
     private var transcriptionButton: some View {
         iconButton("waveform", label: "Audio to MIDI") { showingTranscription = true }
-            .help(Text("Audio to MIDI"))
             .accessibilityIdentifier("midi.transcription")
     }
 
     private var demoMenu: some View {
         Menu {
             ForEach(PianoDemo.repertoire) { demo in
+                let title = demo.displayTitle(in: language.locale)
                 Button {
                     selectDemo(demo)
                 } label: {
-                    Text(verbatim: demo.displayTitle(in: language.locale))
+                    Text(verbatim: title)
                 }
                 .accessibilityIdentifier("demo." + demo.id)
+                .help(Text("Play \(title)"))
             }
         } label: {
             HStack(spacing: 3) {
@@ -373,6 +372,7 @@ struct PianoView: View {
             Picker("Playback speed", selection: Binding(get: { playbackSpeed }, set: setPlaybackSpeed)) {
                 ForEach(MIDIFile.Speed.allCases, id: \.self) { speed in
                     Text(speedTitle(speed)).tag(speed)
+                        .help(Text("Playback speed: \(speedTitle(speed))"))
                 }
             }
             .pickerStyle(.inline)
@@ -488,6 +488,7 @@ struct PianoView: View {
             }
             .alert("Playing the piano", isPresented: $info) {
                 Button("OK", role: .cancel) {}
+                    .help(Text("Close this message"))
             } message: {
             #if os(macOS)
                 Text("Click or drag across any of the 88 keys. Drag a sound knob up or down to adjust it. Double-click it to reset. Use the damper slider and soft pedal to shape the sound.")
@@ -585,6 +586,7 @@ struct PianoView: View {
             }
             .alert("Could not open MIDI file", isPresented: $midiImportFailed) {
                 Button("OK", role: .cancel) {}
+                    .help(Text("Close this message"))
             } message: {
                 Text("Choose a standard MIDI file with playable piano notes.")
             }
@@ -596,6 +598,7 @@ struct PianoView: View {
             }
             .alert("Could not export WAV", isPresented: $wavExportFailed) {
                 Button("OK", role: .cancel) {}
+                    .help(Text("Close this message"))
             } message: {
                 Text(wavFailureMessage)
             }
@@ -617,7 +620,9 @@ struct PianoView: View {
                     saveTone()
                     pendingPreset = nil
                 }
+                .help(Text("Load tone preset"))
                 Button("Cancel", role: .cancel) { pendingPreset = nil }
+                    .help(Text("Cancel"))
             } message: { _ in
                 Text("Replace the tone settings in slot \(tone.active.rawValue)?")
             }
@@ -627,7 +632,9 @@ struct PianoView: View {
                     audio.applyTone(tone.current)
                     saveTone()
                 }
+                .help(Text("Reset parameters"))
                 Button("Cancel", role: .cancel) {}
+                    .help(Text("Cancel"))
             } message: {
                 Text("Restore factory settings and key levels in slot \(tone.active.rawValue)?")
             }
@@ -636,6 +643,7 @@ struct PianoView: View {
                 set: { if !$0 { presetError = nil } }
             ), presenting: presetError) { _ in
                 Button("OK", role: .cancel) {}
+                    .help(Text("Close this message"))
             } message: { error in
                 Text(error.message)
             }
@@ -645,6 +653,7 @@ struct PianoView: View {
         if audio.unavailable {
             Button("Retry audio", systemImage: "speaker.slash") { audio.start(damper: performance.damper) }
                 .font(.callout)
+                .help(Text("Retry audio"))
         }
     }
 
@@ -682,7 +691,9 @@ struct PianoView: View {
                 presetFilename = String(localized: "Piano Preset \(tone.active.rawValue)", locale: language.locale)
                 savingPreset = true
             }
+            .help(Text("Save tone preset"))
             Button("Open tone preset", systemImage: "folder") { chooseFile(.preset) }
+                .help(Text("Open tone preset"))
         } label: {
             Image(systemName: "doc")
                 .frame(width: 44, height: 44)
@@ -747,6 +758,7 @@ struct PianoView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .help(Text("Choose a concert grand voicing"))
         }
         .frame(maxWidth: 360, alignment: .leading)
     }
@@ -760,6 +772,15 @@ struct PianoView: View {
             case .piano: "Piano"
             case .effects: "Effects"
             case .monitor: "Monitor"
+            }
+        }
+
+        var help: LocalizedStringKey {
+            switch self {
+            case .player: "Show the player and playlist."
+            case .piano: "Adjust the piano sound and key levels."
+            case .effects: "Adjust EQ, reverb, and other effects."
+            case .monitor: "Show the output spectrum and signal levels."
             }
         }
 
@@ -825,6 +846,7 @@ struct PianoView: View {
                     .accessibilityLabel(Text(tab.title))
                     .accessibilityAddTraits(active ? .isSelected : [])
                     .accessibilityIdentifier("tab." + tab.rawValue)
+                    .help(Text(tab.help))
                 }
             }
             .padding(.horizontal, 3)
@@ -1037,7 +1059,7 @@ struct PianoView: View {
 
     private var maximumOctave: Int { visibleNotes == 14 ? 6 : 7 }
 
-    private var controls: some View {
+    private var keyboardControls: some View {
         HStack(spacing: 8) {
             #if !os(macOS)
             HStack(spacing: 0) {
@@ -1077,11 +1099,6 @@ struct PianoView: View {
                     readout: Text(verbatim: "\(Int((performance.velocity * 1.27).rounded()))")
                 )
             }
-
-            pedalToggle("speaker.wave.1", label: "Soft pedal", isOn: Binding(
-                get: { performance.softPedal },
-                set: { performance.setSoftPedal($0, send: audio.send) }
-            ))
         }
     }
 
@@ -1090,6 +1107,7 @@ struct PianoView: View {
             Picker("Language", selection: $language) {
                 ForEach(PianoLanguage.allCases, id: \.self) { option in
                     option.label.tag(option)
+                        .help(option.label)
                 }
             }
         } label: {
@@ -1152,6 +1170,11 @@ struct PianoView: View {
         HStack(spacing: 6) {
             ForEach(MIDIFile.PlayHands.allCases, id: \.self) { mode in
                 let active = midiHands.playback == mode
+                let help: LocalizedStringKey = switch mode {
+                case .all: "Play all MIDI tracks."
+                case .left: "Play only the left-hand tracks."
+                case .right: "Play only the right-hand tracks."
+                }
                 let available = mode.solo.map { hand in
                     file?.tracks.contains { midiHands.hand(for: $0) == hand } == true
                 } ?? (file != nil)
@@ -1179,11 +1202,11 @@ struct PianoView: View {
                 .buttonStyle(PianoButtonStyle())
                 .disabled(!available)
                 .accessibilityAddTraits(active ? .isSelected : [])
+                .help(Text(help))
             }
             iconButton("slider.horizontal.3", label: "Assign MIDI tracks") {
                 editingMIDITracks = true
             }
-            .help(Text("Assign MIDI tracks"))
         }
         .disabled(file == nil)
         .fixedSize(horizontal: true, vertical: false)
@@ -1227,6 +1250,7 @@ struct PianoView: View {
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .accessibilityLabel(Text("Hand assignment"))
+                        .help(Text("Assign this track to a hand"))
                     }
                     .padding(.vertical, 4)
                 }
@@ -1235,6 +1259,7 @@ struct PianoView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { editingMIDITracks = false }
+                        .help(Text("Close track assignments"))
                 }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Use track names") {
@@ -1243,6 +1268,7 @@ struct PianoView: View {
                         updateMIDIHands(next, for: file)
                     }
                     .disabled(midiHands.assignments.isEmpty)
+                    .help(Text("Use track names"))
                 }
             }
         }
@@ -1277,25 +1303,37 @@ struct PianoView: View {
                         receive: receiveFileEvent, finished: { finishPlayback(of: file) })
     }
 
-    private var damperControl: some View {
+    private var pedalControls: some View {
         let percent = performance.damper.formatted(.percent.precision(.fractionLength(0)).locale(language.locale))
+        let damper = Binding(
+            get: { performance.pedal > 0 },
+            set: { performance.pedal = $0 ? 100 : 0 }
+        )
         return HStack(spacing: 6) {
-            wavExportMenu
-            pedalToggle("pianokeys", label: "Sostenuto pedal", isOn: Binding(
-                get: { performance.sostenuto },
-                set: { performance.setSostenuto($0, send: audio.send) }
-            ))
-            let damperSwitch = Binding(
-                get: { performance.pedal > 0 },
-                set: { performance.pedal = $0 ? 100 : 0 }
-            )
-            Toggle("Toggle damper pedal", isOn: damperSwitch)
-                .toggleStyle(SynthSwitchStyle(symbol: "waveform.path", light: Double(performance.damper)))
-                .accessibilityValue(Text(percent))
-                .help(Text("Toggle damper pedal"))
-            #if os(macOS)
-            Text("Damper pedal").accessibilityHidden(true)
-            #endif
+            HStack(spacing: 0) {
+                pedalToggle("waveform.path", label: "Damper pedal", caption: "Damper",
+                            help: "Lift the dampers so released notes keep ringing.",
+                            isOn: damper, light: Double(performance.damper))
+                    .accessibilityValue(Text(percent))
+                    .accessibilityIdentifier("pedal.damper")
+                pedalToggle("pianokeys", label: "Sostenuto pedal", caption: "Sostenuto",
+                            help: "Sustain only the notes held when you press this pedal.", isOn: Binding(
+                    get: { performance.sostenuto },
+                    set: { performance.setSostenuto($0, send: audio.send) }
+                ))
+                .accessibilityIdentifier("pedal.sostenuto")
+                pedalToggle("speaker.wave.1", label: "Soft pedal", caption: "Soft",
+                            help: "Soften the tone of the next notes you play.", isOn: Binding(
+                    get: { performance.softPedal },
+                    set: { performance.setSoftPedal($0, send: audio.send) }
+                ))
+                .accessibilityIdentifier("pedal.soft")
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 2)
+            .padding(.bottom, 4)
+            .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
+
             SynthFader(value: $performance.pedal, range: 0...100, step: 1,
                        label: "Damper pedal", readout: Text(percent))
             Text(percent)
@@ -1303,6 +1341,7 @@ struct PianoView: View {
                 .foregroundStyle(SynthControlFinish.muted)
                 .frame(minWidth: 42, alignment: .trailing)
                 .accessibilityHidden(true)
+            wavExportMenu
         }
     }
 
@@ -1334,9 +1373,11 @@ struct PianoView: View {
         Menu {
             if wavTask != nil {
                 Button("Cancel WAV export", systemImage: "xmark.circle") { wavTask?.cancel() }
+                    .help(Text("Cancel WAV export"))
             } else if let midiFile {
                 Button("Export WAV", systemImage: "waveform.badge.plus") { exportWAV(midiFile) }
                     .disabled(temporaryWAV != nil)
+                    .help(Text("Export WAV"))
             }
         } label: {
             Group {
@@ -1528,10 +1569,11 @@ struct PianoView: View {
         performance.disconnect(0, send: audio.send)
     }
 
-    private func pedalToggle(_ symbol: String, label: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
+    private func pedalToggle(_ symbol: String, label: LocalizedStringKey, caption: LocalizedStringKey,
+                             help: LocalizedStringKey, isOn: Binding<Bool>, light: Double? = nil) -> some View {
         Toggle(isOn: isOn) { Text(label) }
-            .toggleStyle(SynthSwitchStyle(symbol: symbol))
-            .help(Text(label))
+            .toggleStyle(SynthSwitchStyle(symbol: symbol, light: light, caption: caption))
+            .help(Text(help))
     }
 
     private var rangeDescription: String {
@@ -1549,6 +1591,7 @@ struct PianoView: View {
         .buttonStyle(PianoButtonStyle())
         .foregroundStyle(brass)
         .accessibilityLabel(Text(label))
+        .help(Text(label))
     }
 
     private func shift(_ direction: Int) {
@@ -1850,23 +1893,35 @@ private struct SynthSwitchStyle: ToggleStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let symbol: String
     var light: Double? = nil
+    var caption: LocalizedStringKey? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         let intensity = light ?? (configuration.isOn ? 1 : 0)
         Button {
             configuration.isOn.toggle()
         } label: {
-            ZStack {
-                SynthControlFace()
-                Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color(white: 0.08))
-                Capsule()
-                    .fill(SynthControlFinish.amber.opacity(0.22 + intensity * 0.78))
-                    .frame(width: 5, height: 2)
-                    .offset(y: -12)
+            VStack(spacing: 0) {
+                ZStack {
+                    SynthControlFace()
+                    Image(systemName: symbol)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color(white: 0.08))
+                    Capsule()
+                        .fill(SynthControlFinish.amber.opacity(0.22 + intensity * 0.78))
+                        .frame(width: 5, height: 2)
+                        .offset(y: -12)
+                }
+                .frame(width: 44, height: 44)
+                if let caption {
+                    Text(caption)
+                        .font(SynthControlFinish.legend)
+                        .foregroundStyle(SynthControlFinish.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(width: 60)
+                        .accessibilityHidden(true)
+                }
             }
-            .frame(width: 44, height: 44)
             .contentShape(Rectangle())
             .animation(PianoMotion.control.animation(reduceMotion: reduceMotion), value: intensity)
         }

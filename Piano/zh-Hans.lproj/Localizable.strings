@@ -219,3 +219,33 @@
 "Hand assignment" = "左右手分配";
 "Use track names" = "按音轨名称分配";
 "Track %lld" = "音轨 %lld";
+
+/* Pedal captions and control help */
+"Done" = "完成";
+"Damper" = "延音";
+"Sostenuto" = "选择延音";
+"Soft" = "柔音";
+"Lift the dampers so released notes keep ringing." = "抬起制音器，让松开琴键后的声音继续回响。";
+"Sustain only the notes held when you press this pedal." = "只延长踩下踏板时按住的音符。";
+"Soften the tone of the next notes you play." = "让接下来弹奏的音色更柔和。";
+"Choose a concert grand voicing" = "选择三角钢琴音色";
+"Assign this track to a hand" = "将此音轨分配给左手或右手";
+"Close track assignments" = "关闭音轨分配";
+"Close this message" = "关闭此消息";
+"Cancel conversion" = "取消转换";
+"Close Audio to MIDI" = "关闭音频转 MIDI 界面";
+"Close local MIDI files" = "关闭本地 MIDI 文件列表";
+"Open %@" = "打开 %@";
+"Play %@" = "播放 %@";
+"Playback speed: %@" = "播放速度 %@";
+"Add %@ to the playlist" = "将 %@ 添加到播放列表";
+"Select this piece. Double-click to play it." = "选择此曲目。双击播放。";
+"Select this piece." = "选择此曲目。";
+"Play this note." = "弹奏此音符。";
+"Show the player and playlist." = "显示播放器和播放列表。";
+"Adjust the piano sound and key levels." = "调整钢琴音色和各键的音量。";
+"Adjust EQ, reverb, and other effects." = "调整均衡器、混响等效果。";
+"Show the output spectrum and signal levels." = "显示输出频谱和信号电平。";
+"Play all MIDI tracks." = "播放所有 MIDI 音轨。";
+"Play only the left-hand tracks." = "只播放分配给左手的音轨。";
+"Play only the right-hand tracks." = "只播放分配给右手的音轨。";

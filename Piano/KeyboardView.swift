@@ -94,6 +94,7 @@ struct KeyboardView: View {
             .accessibilityAddTraits(.isButton)
             .accessibilitySortPriority(Double(109 - note))
             .accessibilityAction { onAccessibilityPlay(note) }
+            .accessibilityHint(Text("Play this note."))
     }
 
     private func handDescription(left: Bool, right: Bool) -> Text {
@@ -172,14 +173,63 @@ private struct TouchSurface: NSViewRepresentable {
     func makeNSView(context: Context) -> MouseView { MouseView() }
 
     func updateNSView(_ view: MouseView, context: Context) {
-        view.layout = layout
+        view.keyboardLayout = layout
         view.onTouches = onTouches
     }
 
-    final class MouseView: NSView {
-        var layout: KeyboardLayout?
+    final class MouseView: NSView, NSViewToolTipOwner {
+        var keyboardLayout: KeyboardLayout? {
+            didSet {
+                if oldValue?.white != keyboardLayout?.white { needsLayout = true }
+            }
+        }
         var onTouches: ((Set<Int>) -> Void)?
+        private var tooltipNotes: [NSView.ToolTipTag: Int] = [:]
+        private var tooltipBounds: CGRect = .null
+        private var tooltipWhiteKeys: [Int] = []
         override var isFlipped: Bool { true }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            let resized = newSize != frame.size
+            super.setFrameSize(newSize)
+            if resized { needsLayout = true }
+        }
+
+        override func layout() {
+            super.layout()
+            guard let layout = keyboardLayout, !bounds.isEmpty,
+                  bounds != tooltipBounds || layout.white != tooltipWhiteKeys else { return }
+            tooltipBounds = bounds
+            tooltipWhiteKeys = layout.white
+            removeAllToolTips()
+            tooltipNotes.removeAll(keepingCapacity: true)
+            let blackFrames = Dictionary(uniqueKeysWithValues: layout.black.map { key in
+                (key.boundary, layout.blackFrame(key, size: bounds.size))
+            })
+            for key in layout.black {
+                if let rect = blackFrames[key.boundary] { addTooltip(for: key.note, in: rect) }
+            }
+            let step = bounds.width / CGFloat(layout.white.count)
+            let blackHeight = bounds.height * 0.63
+            for (index, note) in layout.white.enumerated() {
+                let left = CGFloat(index) * step
+                let right = left + step
+                let upperLeft = blackFrames[index]?.maxX ?? left
+                let upperRight = blackFrames[index + 1]?.minX ?? right
+                addTooltip(for: note, in: CGRect(x: upperLeft, y: 0, width: upperRight - upperLeft, height: blackHeight))
+                addTooltip(for: note, in: CGRect(x: left, y: blackHeight, width: step, height: bounds.height - blackHeight))
+            }
+        }
+
+        private func addTooltip(for note: Int, in rect: CGRect) {
+            let tag = addToolTip(rect, owner: self, userData: nil)
+            tooltipNotes[tag] = note
+        }
+
+        func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+                  userData: UnsafeMutableRawPointer?) -> String {
+            tooltipNotes[tag].map(noteName) ?? ""
+        }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func mouseDown(with event: NSEvent) { play(event) }
@@ -188,7 +238,7 @@ private struct TouchSurface: NSViewRepresentable {
 
         private func play(_ event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
-            if let note = layout?.note(at: point, size: bounds.size) {
+            if let note = keyboardLayout?.note(at: point, size: bounds.size) {
                 onTouches?([note])
             } else {
                 onTouches?([])
