@@ -19,6 +19,9 @@ final class PianoEventQueue: @unchecked Sendable {
     private let damper: Atomic<Float>
     private let sostenuto = Atomic<Bool>(false)
     private let softPedal = Atomic<Bool>(false)
+    // Producer only. File playback already renders pedal movement and all
+    // sympathetic strings. Remember the lift for anyone joining on live keys.
+    private var pendingFileDamper: Float?
 
     init(initialDamper: Float) {
         damper = Atomic(initialDamper)
@@ -31,12 +34,29 @@ final class PianoEventQueue: @unchecked Sendable {
         events.deallocate()
     }
 
+    func pushFilePedal(_ event: PianoEvent, keysHeld: Bool) {
+        switch event {
+        case let .damper(position) where !keysHeld && damper.load(ordering: .relaxed) == 0:
+            pendingFileDamper = position > 0 ? position : nil
+        case .softPedal:
+            // Live attacks already carry the combined soft-pedal flag.
+            break
+        default:
+            push(event)
+        }
+    }
+
     func push(_ event: PianoEvent) {
         switch event {
-        case let .damper(position): damper.store(position, ordering: .relaxed)
+        case .noteOn:
+            if let position = pendingFileDamper { push(.damper(position)) }
+        case let .damper(position):
+            pendingFileDamper = nil
+            damper.store(position, ordering: .relaxed)
         case let .softPedal(down): softPedal.store(down, ordering: .relaxed)
         case let .sostenuto(down, _): sostenuto.store(down, ordering: .relaxed)
         case .allOff:
+            pendingFileDamper = nil
             sostenuto.store(false, ordering: .relaxed)
             damper.store(0, ordering: .relaxed)
             softPedal.store(false, ordering: .relaxed)

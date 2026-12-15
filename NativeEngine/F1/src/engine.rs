@@ -129,6 +129,8 @@ pub struct Engine {
     pub sympathetic: f64,
     /// With the pedal down, let all 88 keys' strings resonate.
     pub pedal_resonance: bool,
+    /// Producer-side backpressure for standalone MIDI playback only.
+    pub conserve_passive_strings: bool,
     /// Level of the room (reflections + reverberation), 1 = as computed for the room.
     pub room_amount: f64,
     /// Level of the key bed shock (1 = nominal).
@@ -326,6 +328,7 @@ impl Engine {
             pickup_ramp_left: 0,
             sympathetic: 1.0,
             pedal_resonance: true,
+            conserve_passive_strings: false,
             room_amount: 0.30,
             knock: 1.0,
             release_noise: 1.0,
@@ -616,6 +619,7 @@ impl Engine {
 
     /// Activate later, spread over the coming chunks.
     fn activate_soon(&mut self, idx: usize) {
+        if self.conserve_passive_strings { return; }
         if !self.active.contains(&idx) && !self.pending.contains(&idx) {
             self.pending.push(idx);
         }
@@ -1067,7 +1071,11 @@ impl Engine {
             }
         }
         for &idx in &self.active {
-            if self.voices[idx].update_lever() {
+            let voice = &mut self.voices[idx];
+            if self.conserve_passive_strings || voice.passive_gain < 1.0 {
+                self.dirty |= voice.fade_passive(len, self.conserve_passive_strings);
+            }
+            if voice.update_lever() {
                 self.dirty = true;
             }
         }
@@ -1323,8 +1331,10 @@ impl Engine {
             let v = &mut self.voices[idx];
             let b = &mut self.banks[idx / KPB];
             let slot = idx % KPB;
-            if !v.held && v.is_silent() && (duplex_amount == 0.0 || !b.duplex_ringing(slot)) {
-                if !v.keep_alive && !self.sostenuto_keys[idx] {
+            let faded = v.passive_gain == 0.0;
+            if faded || (!v.held && v.is_silent() && (duplex_amount == 0.0 || !b.duplex_ringing(slot))) {
+                if faded || (!v.keep_alive && !self.sostenuto_keys[idx]) {
+                    v.keep_alive = false;
                     v.reset();
                     b.clear_key(slot);
                     b.set_active(slot, false);
@@ -1362,6 +1372,29 @@ impl Engine {
 mod action_tests {
     use super::*;
     use std::f64::consts::{PI, TAU};
+
+    #[test]
+    fn playback_pressure_retires_only_unplayed_strings() {
+        let mut piano = Engine::with_unison(48_000.0, Unison::Acoustic);
+        piano.set_pedal(true);
+        piano.note_on(60, 0.7);
+        piano.process(2048);
+        piano.note_off(60);
+        assert_eq!(piano.active_voices(), NKEYS);
+        piano.conserve_passive_strings = true;
+        piano.process(256);
+        assert!((0.1..0.99).contains(&piano.voices[0].passive_gain));
+        piano.note_on(64, 0.7);
+        piano.process(2048);
+        assert_eq!(piano.active_voices(), 2);
+        assert_eq!(piano.voices[60 - MIDI_LO].passive_gain, 1.0);
+        assert_eq!(piano.voices[64 - MIDI_LO].passive_gain, 1.0);
+        piano.conserve_passive_strings = false;
+        piano.set_pedal(false);
+        piano.set_pedal(true);
+        piano.process(2048);
+        assert_eq!(piano.active_voices(), NKEYS);
+    }
 
     #[test]
     fn bridge_attack_pickup_is_transient() {

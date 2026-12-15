@@ -223,6 +223,7 @@ pub struct Bank {
     dg_coef: K,
     damper_close_coef: K,
     released: K,
+    passive_gain: K,
     dt: f64,
     decay: K,
     decay_target: K,
@@ -391,6 +392,7 @@ impl Bank {
             dg_coef: F4::splat((1.0 - (-1.0 / (0.004 * fs)).exp()) as f32),
             damper_close_coef: F4::zero(),
             released: F4::zero(),
+            passive_gain: F4::splat(1.0),
             dt: 1.0 / fs,
             decay: F4::splat(1.0),
             decay_target: F4::splat(1.0),
@@ -576,6 +578,7 @@ impl Bank {
     /// chunk: damper position, level of the direct radiation.
     #[inline]
     pub fn sync(&mut self, k: usize, v: &Voice) {
+        self.passive_gain.set(k, v.passive_gain);
         self.dg_tgt.set(k, v.damp_target as f32);
         self.released.set(k, if v.released_strike() { 1.0 } else { 0.0 });
         self.tension_target.set(k, v.tension_delay_reduction().min(self.tension_limit[k]));
@@ -890,12 +893,12 @@ impl Bank {
             self.lp_s += self.lp_c * (xk - self.hp_s - self.lp_s);
             let out = &mut acc.out[t];
             self.tail_pickup += self.tail_slew * (self.tail_target - self.tail_pickup);
-            let pickup = self.lp_s * (one + self.tail_pickup);
+            let pickup = self.lp_s * (one + self.tail_pickup) * self.passive_gain;
             self.attack_pickup += self.attack_slew * (self.attack_target - self.attack_pickup);
             let onset = self.lp_s * self.attack_pickup;
             out[0] += self.gl * pickup + self.string_pan[0] * onset;
             out[1] += self.gr * pickup + self.string_pan[1] * onset;
-            out[2] += self.lp_s;
+            out[2] += self.lp_s * self.passive_gain;
             // Banks group keys with the same string count on this scale.
             // Single wound strings have zero pickup, including their second
             // polarization. Common-mode motion already drives the board.
@@ -904,8 +907,8 @@ impl Bank {
             let lagged = self.rocking_state * self.rocking_pole + self.rocking_delay;
             self.rocking_delay = self.rocking_state - self.rocking_pole * lagged;
             let common = lagged * self.rocking_body;
-            out[0] += common + self.rocking_state;
-            out[1] += common - self.rocking_state * F4::splat(0.65);
+            out[0] += (common + self.rocking_state) * self.passive_gain;
+            out[1] += (common - self.rocking_state * F4::splat(0.65)) * self.passive_gain;
             let front = self.duplex[0].step(front * self.z);
             let rear = self.duplex[1].step(xk);
             // Convert the normalized segment velocity to the same pickup
@@ -913,7 +916,7 @@ impl Bank {
             // force fed back to the bridge separately bounded.
             let ring = F4::splat(duplex_gain) * (F4::splat(3.4) * front + F4::splat(2.7) * rear);
             for (output, pan) in acc.duplex[t].iter_mut().zip(self.string_pan) {
-                *output += pan * ring;
+                *output += pan * ring * self.passive_gain;
             }
             // A small fraction of the rear afterlength acts back through
             // the bridge. The front segment is picked up on the capo side.

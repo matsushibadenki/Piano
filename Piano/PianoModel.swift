@@ -20,6 +20,10 @@ final class PianoModel {
         piano_f1_note_off_with_velocity(handle, UInt32(note), velocity)
     }
 
+    func setPedalResonance(_ enabled: Bool) {
+        piano_f1_set_pedal_resonance(handle, enabled)
+    }
+
     func sustain(_ value: Float) {
         piano_f1_sustain(handle, value)
     }

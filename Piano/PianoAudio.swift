@@ -70,6 +70,10 @@ final class PianoAudio: ObservableObject {
         queue?.push(event)
     }
 
+    func sendFilePedal(_ event: PianoEvent, keysHeld: Bool) {
+        queue?.pushFilePedal(event, keysHeld: keysHeld)
+    }
+
     func prepareFile(_ file: MIDIFile, at time: TimeInterval, speed: MIDIFile.Speed,
                      tone: PianoToneSettings) async -> Set<Int>? {
         await worker.fileAudio.start(file, at: time, speed: speed, tone: tone)
@@ -103,11 +107,17 @@ private final class AudioEngineWorker: @unchecked Sendable {
 
         var errorDescription: String? { "No valid audio output format is available." }
     }
-    let parameters = PianoParameters()
+    let parameters: PianoParameters
     let modelRate = Atomic<Double>(48_000)
     let meter = OutputMeter()
     let monitor = PianoSignalMonitor()
-    let fileAudio = MIDIFileAudio()
+    let fileAudio: MIDIFileAudio
+
+    init() {
+        parameters = PianoParameters()
+        fileAudio = MIDIFileAudio(parameters: parameters)
+    }
+
     private let toneAccess = Mutex(())
 
     func applyTone(_ tone: PianoToneSettings) {
@@ -193,7 +203,7 @@ private final class AudioEngineWorker: @unchecked Sendable {
                 for offset in stride(from: 0, to: Int(count), by: capacity) {
                     let frames = min(capacity, Int(count) - offset)
                     let (fileL, fileR) = (fileSamples[0], fileSamples[1])
-                    if fileAudio.render(left: fileL, right: fileR, frames: frames, parameters: parameters, peaks: peaks) {
+                    if fileAudio.render(left: fileL, right: fileR, frames: frames, peaks: peaks) {
                         for frame in 0..<frames {
                             left[offset + frame] = min(1, max(-1, left[offset + frame] + fileL[frame]))
                             right[offset + frame] = min(1, max(-1, right[offset + frame] + fileR[frame]))

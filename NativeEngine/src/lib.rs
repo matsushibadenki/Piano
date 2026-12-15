@@ -176,6 +176,11 @@ pub unsafe extern "C" fn piano_f1_note_off_with_velocity(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn piano_f1_set_pedal_resonance(piano: *mut PianoF1, enabled: bool) {
+    (*piano).engine.conserve_passive_strings = !enabled;
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn piano_f1_sustain(piano: *mut PianoF1, position: f32) {
     (*piano).engine.set_pedal_position(position as f64);
 }

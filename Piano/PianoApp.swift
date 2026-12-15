@@ -1562,11 +1562,13 @@ struct PianoView: View {
 
     private func receiveFileEvent(_ event: PianoMIDI) {
         // CoreMIDI's endpoint 0 is invalid and reserved here for file playback.
-        performance.receive(event, from: 0, send: audio.send)
+        let keysHeld = !performance.pressed.isEmpty
+        performance.receive(event, from: 0) { audio.sendFilePedal($0, keysHeld: keysHeld) }
     }
 
     private func releaseFileInput() {
-        performance.disconnect(0, send: audio.send)
+        let keysHeld = !performance.pressed.isEmpty
+        performance.disconnect(0) { audio.sendFilePedal($0, keysHeld: keysHeld) }
     }
 
     private func pedalToggle(_ symbol: String, label: LocalizedStringKey, caption: LocalizedStringKey,

@@ -5,6 +5,7 @@
 
 use crate::acoustics::{direct_origin, distance, AIR_SPEED, BOARD_SOURCES, LISTENER_EARS};
 use crate::bank::CHUNK;
+use crate::equalizer::Equalizer;
 use crate::simd::axpy;
 
 /// Nominal distance used to scale early reflection gains for the dry pickup.
@@ -139,6 +140,33 @@ struct Reflection {
     direction: usize,
 }
 
+/// Short Schroeder allpasses spread the sparse first returns from the long
+/// delay lines. They sit outside the feedback matrix so RT60 stays independent
+/// of diffusion. Different paths at the two ears avoid a single flutter echo.
+struct Diffuser {
+    delay: Vec<f32>,
+    head: usize,
+    gain: f32,
+}
+
+impl Diffuser {
+    fn new(fs: f64, ms: f64, gain: f32) -> Self {
+        let frames = (fs * ms * 0.001).round() as usize | 1;
+        Self { delay: vec![0.0; frames], head: 0, gain }
+    }
+
+    #[inline]
+    fn step(&mut self, input: f32) -> f32 {
+        let output = self.delay[self.head] - self.gain * input;
+        self.delay[self.head] = input + self.gain * output;
+        self.head += 1;
+        if self.head == self.delay.len() {
+            self.head = 0;
+        }
+        output
+    }
+}
+
 struct Room {
     /// One delay line per radiation direction of the piano.
     bufs: [Vec<f32>; NF],
@@ -156,6 +184,8 @@ struct Room {
     g: [f32; NL],
     b: [f32; NL],
     lp: [f32; NL],
+    diffusers: [[Diffuser; 3]; 2],
+    late_eq: Equalizer,
     late_gain: f32,
     quiet_hold: usize,
     tail: usize,
@@ -189,6 +219,13 @@ impl Room {
         // Keep rendering across gaps between arrivals, including input that
         // has entered the longest feedback line but has yet to be heard.
         let quiet_hold = max_delay.max(pre + lines.iter().map(Vec::len).max().unwrap()) + CHUNK;
+        // Restore some singing partials in the diffuse field without lifting
+        // bass buildup or the very top of the hammer noise spectrum.
+        let mut late_eq = Equalizer::default();
+        late_eq.set(0, fs, 2_100.0, 3.8, 0.72, 0);
+        let diffusers = [[1.47, 3.13, 5.23], [1.83, 2.71, 5.57]].map(|times| {
+            std::array::from_fn(|i| Diffuser::new(fs, times[i], [0.57, -0.53, 0.49][i]))
+        });
         let mut room = Room {
             bufs: std::array::from_fn(|_| vec![0.0; size]),
             mask: size - 1,
@@ -204,6 +241,8 @@ impl Room {
             g: [0.0; NL],
             b: [0.0; NL],
             lp: [0.0; NL],
+            diffusers,
+            late_eq,
             late_gain: 1.0,
             quiet_hold,
             tail: 0,
@@ -235,6 +274,11 @@ impl Room {
             l.fill(0.0);
         }
         self.lp = [0.0; NL];
+        for stage in self.diffusers.iter_mut().flatten() {
+            stage.delay.fill(0.0);
+            stage.head = 0;
+        }
+        self.late_eq.reset();
         self.er_s = [0.0; 2];
         self.wpos = 0;
         self.pos = [0; NL];
@@ -276,6 +320,18 @@ impl Room {
             }
         }
         (l, r)
+    }
+
+    /// Shape only the late field, after the network's level calibration.
+    #[inline]
+    fn diffuse(&mut self, left: f32, right: f32) -> [f32; 2] {
+        let mut stereo = self.late_eq.process(left, right);
+        for (channel, stages) in stereo.iter_mut().zip(&mut self.diffusers) {
+            for stage in stages {
+                *channel = stage.step(*channel);
+            }
+        }
+        stereo
     }
 
     /// Write the room's contribution from the directional feeds to both ears.
@@ -321,6 +377,7 @@ impl Room {
         for t in 0..n {
             let p = (w + t + size - self.pre) & self.mask;
             let (ll, lr) = self.late(std::array::from_fn(|d| self.bufs[d][p]));
+            let [ll, lr] = self.diffuse(ll, lr);
             wl[t] = er[0][t] + late_gain * ll;
             wr[t] = er[1][t] + late_gain * lr;
             peak = peak.max(wl[t].abs()).max(wr[t].abs());
@@ -387,6 +444,41 @@ fn image(x: f64, len: f64, i: i32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diffuse_return_spreads_arrivals_and_lifts_only_the_presence_band() {
+        for fs in [44_100.0, 48_000.0, 96_000.0] {
+            let mut room = Room::build(fs, &PROFILES[0]);
+            let mut response = vec![room.diffuse(1.0, 1.0)];
+            response.extend((1..(0.15 * fs) as usize).map(|_| room.diffuse(0.0, 0.0)));
+            assert!(response.iter().any(|[l, r]| (l - r).abs() > 0.05));
+            for ear in 0..2 {
+                let gain_db = |hz: f64| {
+                    let mut re = 0.0;
+                    let mut im = 0.0;
+                    for (i, frame) in response.iter().enumerate() {
+                        let phase = std::f64::consts::TAU * hz * i as f64 / fs;
+                        let (sin, cos) = phase.sin_cos();
+                        re += f64::from(frame[ear]) * cos;
+                        im += f64::from(frame[ear]) * sin;
+                    }
+                    10.0 * (re * re + im * im).log10()
+                };
+                assert!(gain_db(120.0).abs() < 0.1);
+                assert!((3.0..4.0).contains(&gain_db(2_100.0)));
+                assert!(gain_db(10_000.0).abs() < 0.5);
+                let energy = |frames: &[[f32; 2]]| frames.iter().map(|x| x[ear].powi(2)).sum::<f32>();
+                let total = energy(&response);
+                assert!(energy(&response[(0.004 * fs) as usize..]) > 0.6 * total);
+                assert!(energy(&response[(0.080 * fs) as usize..]) < 1e-5 * total);
+            }
+            room.diffuse(1.0, -1.0);
+            room.reset();
+            for _ in 0..(fs * 0.01) as usize {
+                assert_eq!(room.diffuse(0.0, 0.0), [0.0; 2]);
+            }
+        }
+    }
 
     #[test]
     fn hall_profiles_change_arrivals_and_switch_without_leaving_old_state() {

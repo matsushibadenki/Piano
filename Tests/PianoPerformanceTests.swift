@@ -117,6 +117,31 @@ final class PianoPerformanceTests: XCTestCase {
                                 .sostenuto(true, capture: false), .sostenuto(false), .damper(0)])
     }
 
+    func testFilePedalsDoNotStartASecondPianoAndFollowLiveKeys() {
+        let queue = PianoEventQueue(initialDamper: 0)
+        var received: [PianoEvent] = []
+        let strike = PianoEvent.noteOn(60, velocity: 0.6, soft: true)
+        queue.pushFilePedal(.damper(1), keysHeld: false)
+        queue.pushFilePedal(.softPedal(true), keysHeld: false)
+        queue.pushFilePedal(.damper(0.4), keysHeld: false)
+        queue.drain { received.append($0) }
+        XCTAssertTrue(received.isEmpty)
+
+        queue.push(strike)
+        queue.pushFilePedal(.damper(1), keysHeld: true)
+        queue.push(.noteOff(60))
+        queue.pushFilePedal(.damper(0), keysHeld: false)
+        queue.drain { received.append($0) }
+        XCTAssertEqual(received, [.damper(0.4), strike, .damper(1), .noteOff(60), .damper(0)])
+
+        received.removeAll()
+        queue.pushFilePedal(.damper(1), keysHeld: false)
+        queue.pushFilePedal(.damper(0), keysHeld: false)
+        queue.push(strike)
+        queue.drain { received.append($0) }
+        XCTAssertEqual(received, [strike])
+    }
+
     func testQueueBeforeFirstRenderAndAcrossWraparound() {
         let queue = PianoEventQueue(initialDamper: 0)
         let chord: [PianoEvent] = [.damper(0.375), .noteOn(60, velocity: 0.75, soft: true), .noteOff(60)]

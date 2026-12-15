@@ -236,6 +236,8 @@ pub struct Voice {
     pitch_peak: f64,
     energy_smoothing_samples: f64,
     time_since_strike: f64,
+    /// Fade only never-struck strings if the file player runs low on audio.
+    pub(crate) passive_gain: f32,
     contact_texture: f64,
     texture_state: [f64; 2],
     texture_coefficients: [f64; 2],
@@ -489,6 +491,7 @@ impl Voice {
             pitch_peak: 0.0,
             energy_smoothing_samples: fs * (1.0 / key.f1).max(0.004),
             time_since_strike: f64::INFINITY,
+            passive_gain: 1.0,
             contact_texture: 0.0,
             texture_state: [0.0; 2],
             // Felt and wound wire radiate a softer contact transient in the bass.
@@ -577,8 +580,20 @@ impl Voice {
     }
 
     fn apply_lever(&mut self) {
-        let lever = self.lever * self.voicing.bridge;
+        let lever = self.lever * self.voicing.bridge * f64::from(self.passive_gain);
         self.sc = [lever * self.sc_full[0], lever * self.sc_full[1]];
+    }
+
+    pub(crate) fn fade_passive(&mut self, samples: usize, conserve: bool) -> bool {
+        let fade = conserve && !self.held && self.time_since_strike.is_infinite();
+        let step = (samples as f64 * self.dt / 0.018) as f32;
+        let old = self.passive_gain;
+        self.passive_gain = if fade { (old - step).max(0.0) } else { (old + step).min(1.0) };
+        if self.passive_gain != old {
+            self.apply_lever();
+            return true;
+        }
+        false
     }
 
     /// Call every `LEVER_STEP` samples. Once the key has been released and
@@ -804,6 +819,7 @@ impl Voice {
         self.wave_energy = 0.0;
         self.pitch_remaining = 0;
         self.time_since_strike = f64::INFINITY;
+        self.passive_gain = 1.0;
         self.texture_state = [0.0; 2];
         self.grain_tail = 0.0;
         self.hammer.action.reset();

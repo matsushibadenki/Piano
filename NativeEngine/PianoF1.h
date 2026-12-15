@@ -17,6 +17,8 @@ void piano_f1_destroy(PianoF1 * _Nonnull piano);
 void piano_f1_note_on(PianoF1 * _Nonnull piano, uint32_t note, float velocity, bool soft);
 void piano_f1_note_off(PianoF1 * _Nonnull piano, uint32_t note);
 void piano_f1_note_off_with_velocity(PianoF1 * _Nonnull piano, uint32_t note, float velocity);
+// Under playback pressure, fade out sympathetic-only strings and defer new ones.
+void piano_f1_set_pedal_resonance(PianoF1 * _Nonnull piano, bool enabled);
 void piano_f1_sustain(PianoF1 * _Nonnull piano, float position);
 void piano_f1_soft_pedal(PianoF1 * _Nonnull piano, bool down);
 void piano_f1_sostenuto(PianoF1 * _Nonnull piano, bool down, bool capture);
