@@ -289,6 +289,42 @@ fn quiet_mix(volume: f64, strength: f64) -> f64 {
 
 #[cfg(test)]
 #[test]
+fn light_middle_strokes_have_a_softer_spectrum_than_forte() {
+    use std::f64::consts::PI;
+
+    const N: usize = 4096;
+    // Use the app and AU defaults, including hammer hardness and output EQ.
+    let mut handle = unsafe { Box::from_raw(piano_f1_create(48_000.0)) };
+    let piano = &mut handle.engine;
+    piano.room_amount = 0.0;
+    let mut balance = |note, velocity| {
+        piano.all_off();
+        piano.note_on(note, velocity);
+        piano.process(N);
+        let mut bands = [0.0; 2];
+        for channel in [&piano.out_l, &piano.out_r] {
+            let mut re = [0.0; N];
+            let mut im = [0.0; N];
+            for (i, value) in re.iter_mut().enumerate() {
+                *value = f64::from(channel[i]) * (PI * i as f64 / N as f64).sin().powi(2);
+            }
+            piano_engine::loudness::fft(&mut re, &mut im);
+            for i in 0..N / 2 {
+                let high = i * 48_000 > N * 900;
+                bands[high as usize] += re[i] * re[i] + im[i] * im[i];
+            }
+        }
+        10.0 * (bands[1] / bands[0]).log10()
+    };
+    for note in [54, 60, 66] {
+        let soft = balance(note, 32.0 / 127.0);
+        let strong = balance(note, 119.0 / 127.0);
+        assert!(soft < -8.0 && soft + 2.0 < strong, "{note}: {soft} vs {strong}");
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn quiet_compensation_follows_the_output_attenuation() {
     assert_eq!(quiet_mix(0.25, 0.0), 0.0);
     assert_eq!(quiet_mix(0.50, 1.0), 0.0);

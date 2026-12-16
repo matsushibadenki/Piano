@@ -203,6 +203,7 @@ pub fn direct_share(midi: usize) -> f64 {
 pub struct KeyParams {
     pub midi: usize,
     pub treble_weight: f64,
+    pub(crate) middle_weight: f64,
     /// Extra nearby bridge radiation at the start of a struck note.
     pub attack_pickup: f64,
     /// Pickup of differential motion at the outer pins of a string group.
@@ -363,8 +364,9 @@ impl Unison {
                 // Fit the seated felt to the early decay of the recorded
                 // Steinway C. Low wound strings take longer to come to rest.
                 key.damper_t60 *= interp(midi as f64, &[
-                    (24.0, 2.35), (33.0, 1.36), (43.0, 1.36), (55.0, 1.08),
-                    (62.0, 1.68), (69.0, 1.29), (74.0, 2.05), (84.0, 2.30),
+                    (24.0, 2.35), (33.0, 1.43), (43.0, 1.57), (55.0, 1.29),
+                    (62.0, 1.68), (69.0, 1.46), (74.0, 1.91), (78.0, 1.76),
+                    (84.0, 2.30),
                 ], false);
             }
             apply_acoustic_wire(&mut key);
@@ -377,10 +379,12 @@ impl Unison {
             key.rate_after *= loss;
             key.treble_weight = interp(midi as f64,
                 &[(77.0, 0.0), (84.0, 0.55), (91.0, 1.0), (102.0, 0.95), (108.0, 0.8)], false);
-            // The upper-middle strings need more prompt radiation in the
-            // tonal core. Keep the bass and the shortest strings unchanged.
+            key.middle_weight = interp(midi as f64,
+                &[(41.0, 0.0), (55.0, 1.0), (67.0, 1.0), (78.0, 0.0)], false);
+            // Carry the body of the note through the initial bridge transient.
             key.attack_pickup = interp(midi as f64, &[
-                (66.0, 0.0), (72.0, 0.42), (79.0, 1.35), (84.0, 1.30),
+                (41.0, 0.0), (49.0, 0.24), (55.0, 0.78), (60.0, 0.84),
+                (67.0, 0.89), (72.0, 0.62), (79.0, 1.35), (84.0, 1.30),
                 (90.0, 2.15), (94.0, 0.60), (97.0, 0.0),
             ], false);
             // A shorter felt contact avoids cancelling the speaking fundamental
@@ -397,7 +401,7 @@ impl Unison {
             let prompt_loss = key.rate_prompt - key.rate_after;
             key.rate_after *= interp(midi as f64, &[
                 (21.0, 0.90), (36.0, 0.55), (46.0, 0.72), (55.0, 0.58),
-                (60.0, 1.55), (64.0, 1.36), (72.0, 0.99), (78.0, 0.96),
+                (60.0, 1.25), (64.0, 1.09), (72.0, 0.89), (78.0, 0.96),
                 (84.0, 0.73), (89.0, 1.00), (93.0, 0.76), (98.0, 0.66),
                 (108.0, 0.75),
             ], false);
@@ -561,6 +565,7 @@ pub fn key_params(midi: usize) -> KeyParams {
         midi,
         treble_weight: 0.0,
         attack_pickup: 0.0,
+        middle_weight: 0.0,
         rocking_pickup: 0.0,
         winding_mass_share: 0.0,
         f1,

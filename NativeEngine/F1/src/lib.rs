@@ -15,6 +15,7 @@ mod lid;
 pub mod loudness;
 pub mod morph;
 pub mod post;
+mod resonators;
 pub mod room;
 pub mod simd;
 pub mod soundboard;

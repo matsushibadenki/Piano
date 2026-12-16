@@ -128,21 +128,27 @@ impl StrikeEnvelope {
         let blow = 0.5 * hammer.mass * speed.powi(2);
         let ringing = key.z * residual / key.f1;
         let fresh = blow / (blow + ringing + 1e-15);
-        let attack = interp(note, &[(72.0, 0.079), (79.0, 0.141), (91.0, 0.084),
+        let middle = key.middle_weight;
+        let attack = interp(note, &[(41.0, 0.079), (55.0, 0.148), (67.0, 0.156),
+            (72.0, 0.106), (79.0, 0.141), (91.0, 0.084),
             (108.0, 0.052)], false) * (1.15 - 0.35 * touch);
 
         // A finite extra loss during the transition to the slow modes.
-        // Wound strings settle later. Around G5–C6 the first unison beat
+        // Bass and middle strings settle later. Around G5–C6 the first unison beat
         // already takes much of the energy out of the common bridge motion.
-        let seconds = interp(note, &[(21.0, 1.85), (43.0, 1.5), (60.0, 0.92),
-            (72.0, 0.70), (79.0, 0.24), (91.0, 0.18)], false) * (1.12 - 0.26 * touch);
+        let seconds = interp(note, &[(21.0, 1.85), (43.0, 1.5), (60.0, 1.78),
+            (67.0, 1.74), (72.0, 1.22), (79.0, 0.24), (91.0, 0.18)], false)
+            * (1.12 - 0.26 * touch);
         let loss_db = interp(note, &[(21.0, 0.6), (43.0, 1.7), (60.0, 4.2),
             (68.0, 4.1), (74.0, 2.1), (79.0, 1.6), (84.0, 1.1), (91.0, 0.0)], false);
         Self {
             age: 0.0,
             attack_rate: attack.recip(),
-            attack_level: fresh * (0.89 + 0.26 * touch),
-            shading: fresh * key.treble_weight * (0.46 - 0.28 * touch),
+            // Close pickup of a light middle-register stroke favours the
+            // fundamental. Progressively expose the overtones with pressure.
+            attack_level: fresh * (0.89 + 0.26 * touch + 0.65 * middle * (1.0 - touch)),
+            shading: fresh * (key.treble_weight * (0.46 - 0.28 * touch)
+                + middle * (0.60 - 0.40 * touch)),
             loss_rate: seconds.recip(),
             loss_per_trip: fresh * loss_db * (0.80 + 0.46 * touch) / (8.686 * seconds * key.f1),
         }
@@ -196,7 +202,7 @@ struct Longitudinal {
 pub struct Voice {
     pub key: KeyParams,
     pub(crate) front_reflection: EndReflection,
-    pub(crate) duplex: [crate::duplex::Segment; 2],
+    pub(crate) duplex: [crate::resonators::Mode; 2],
     voicing: StrikeVoicing,
     /// The strings as designed (they run in the key's `Bank`): for the key
     /// when it is struck, and with the cheaper dispersion filter for when

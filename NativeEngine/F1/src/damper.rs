@@ -1,7 +1,8 @@
 //! Register-dependent felt contact on the bridge-side waveguide.
 
 use crate::bank::KPB;
-use crate::design::{KeyParams, MAX_STRINGS};
+use crate::design::{interp, partial_freq, KeyParams, MAX_STRINGS};
+use crate::resonators::{mode, Mode};
 use crate::simd::F4;
 use std::f64::consts::TAU;
 
@@ -56,6 +57,7 @@ pub(crate) struct FeltBank {
 #[derive(Clone, Copy)]
 pub(crate) struct Contact {
     overlap: F4,
+    pub(crate) pressure: F4,
     seated: F4,
     grazing: F4,
     clearance: F4,
@@ -67,6 +69,28 @@ impl Contact {
     pub(crate) fn landing(self, closing_speed: F4) -> F4 {
         F4::splat(4.0) * self.overlap * (F4::splat(1.0) - self.overlap) * closing_speed
     }
+}
+
+/// Short sympathetic aftersound excited as the felt takes energy from the
+/// string. The Yamaha C5 release recordings favour the sixth partial in the
+/// wound bass, the octave in the middle and the fundamental above it.
+pub(crate) fn release_modes(key: &KeyParams, fs: f64, pitch: f64) -> [Mode; 3] {
+    if key.damper_shape.is_none() {
+        return [Mode::default(); 3];
+    }
+    let note = key.midi as f64;
+    let bass = interp(note, &[(40.0, 1.0), (51.0, 0.0)], false);
+    let treble = interp(note, &[(59.0, 0.0), (72.0, 1.0)], false);
+    let high_gain = interp(note, &[(66.0, 0.48), (72.0, 0.32), (78.0, 0.11), (85.0, 0.19)], false);
+    let middle = 1.0 - bass - treble;
+    let partial = |n, t60, gain| {
+        mode(fs, pitch * partial_freq(key.f1, key.b_inh, n), t60, gain)
+    };
+    [
+        partial(1, 0.72, 0.05 * bass + 0.23 * middle + high_gain * treble),
+        partial(2, 0.67, 0.12 * bass + 0.32 * middle + 0.06 * treble),
+        partial(6, 0.53, 0.38 * bass),
+    ]
 }
 
 impl FeltBank {
@@ -158,6 +182,7 @@ impl FeltBank {
         let above_seat = (lift - F4::splat(0.58)).max(F4::zero());
         Contact {
             overlap,
+            pressure,
             seated: seated + self.reference * (one - lift),
             grazing: (self.seated_loss - seated) * (one - lift * lift) * edge,
             clearance: lift * (F4::splat(0.10) + lift * (F4::splat(0.31) + F4::splat(2.0) * above_seat)),

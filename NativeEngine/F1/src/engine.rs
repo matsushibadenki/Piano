@@ -460,6 +460,11 @@ impl Engine {
         }
         let mut v = Voice::with_hammer_table(fs, k, max_ap, max_bq, -TUNE_COMP * shift, hammer_table);
         v.direct_g = crate::voicing::direct_gain(midi) * direct_share(midi) * (1.0 + 0.85 * treble_weight);
+        if v.key.front_support != FrontSupport::Rigid {
+            // Retain the body of the middle strings as the prompt pickup fades.
+            v.direct_g += interp(midi as f64, &[(46.0, 0.0), (54.0, 0.38),
+                (60.0, 0.58), (66.0, 0.68), (72.0, 0.32), (78.0, 0.0)], false);
+        }
         v.set_morph(fs, &crate::morph::gains(midi, fs));
         v.set_coupling(c);
         v.set_sympathetic_lever(SYMPATHETIC_LEVER);
@@ -782,20 +787,24 @@ impl Engine {
                 &[(21.0, 1.08), (33.0, 1.34), (44.0, 1.39), (48.0, 1.30), (55.0, 1.0)], false),
             Unison::Reference => 1.0,
         };
-        self.voices[idx].excitation_gain = self.key_levels[idx] * bass_gain;
         let soft_depth = if soft { self.soft_pedal_depth } else { 0.0 };
         let mut strike = self.concert_grand.strike(midi, v_key);
         // Ease the felt more on light strokes and retain the treble's impact.
         let force = (v_key / 5.6).clamp(0.0, 1.0);
+        let middle = self.voices[idx].key.middle_weight;
+        let projection = 1.0 + middle * (0.16 + 0.28 * (1.0 - force));
+        self.voices[idx].excitation_gain = self.key_levels[idx] * bass_gain * projection;
         let felt_level = self.knock * (1.0 - 0.48 * treble_weight) * (1.0 - 0.45 * soft_depth);
         self.voices[idx].set_contact_texture(felt_level * (self.fs / 48_000.0).sqrt(), self.attack_grain, force);
         strike.felt *= 1.0 - self.warmth * (0.24 - 0.08 * treble_weight) * (1.0 - 0.30 * force);
         if matches!(self.unison, Unison::Acoustic) {
-            // The softer outer felt spreads the midrange impulse in time.
-            // A stronger blow compresses it and reaches the denser core.
-            let compliance = interp(midi as f64, &[(39.0, 0.0), (52.0, 0.18),
-                (60.0, 0.39), (68.0, 0.32), (78.0, 0.0)], false);
-            strike.felt *= 1.0 - compliance * (1.0 - 0.58 * force);
+            // Gentle blows deform the soft outer felt. As the hammer reaches
+            // its denser core, compress the contact time continuously.
+            let compliance = interp(midi as f64, &[(35.0, 0.0), (45.0, 0.24),
+                (54.0, 0.48), (60.0, 0.57), (67.0, 0.60), (73.0, 0.36),
+                (79.0, 0.0)], false);
+            let compression = force / (force + 0.34);
+            strike.felt *= 1.0 - compliance * (1.0 - 0.91 * compression);
         }
         self.voices[idx].set_strike_voicing(strike, self.decay);
         let treble = 1.0 - 0.22 * ((midi as f64 - 84.0) / 24.0).clamp(0.0, 1.0);
@@ -1103,7 +1112,7 @@ impl Engine {
             b.sync(idx % KPB, v);
             let lift = if self.sostenuto_keys[idx] { 1.0 } else { damper };
             let tail = if v.released_strike() { 1.05 * quiet * lift } else { 0.0 };
-            b.set_tail_pickup(idx % KPB, tail, v.held);
+            b.sync_tail(idx % KPB, v, tail, symp as f32);
             if v.longitudinal_on() && long_gain > 0.0 && n_long < MAX_LONG {
                 n_long += 1;
                 b.long_on[idx % KPB] = true;
@@ -1332,7 +1341,8 @@ impl Engine {
             let b = &mut self.banks[idx / KPB];
             let slot = idx % KPB;
             let faded = v.passive_gain == 0.0;
-            if faded || (!v.held && v.is_silent() && (duplex_amount == 0.0 || !b.duplex_ringing(slot))) {
+            if faded || (!v.held && v.is_silent() && !b.release_ringing(slot)
+                && (duplex_amount == 0.0 || !b.duplex_ringing(slot))) {
                 if faded || (!v.keep_alive && !self.sostenuto_keys[idx]) {
                     v.keep_alive = false;
                     v.reset();
@@ -1815,6 +1825,45 @@ mod action_tests {
         engine.all_off();
         assert_eq!(engine.knock_left, 0);
         assert!(engine.knock_buf.iter().all(|&sample| sample == 0.0));
+    }
+
+    #[test]
+    fn release_modes_wait_for_felt_contact_and_stop_on_reset() {
+        for fs in [44_100.0, 48_000.0, 96_000.0] {
+            let mut piano = Engine::with_unison(fs, Unison::Acoustic);
+            piano.pedal_resonance = false;
+            let ringing = |piano: &Engine, note: usize| {
+                let idx = note - MIDI_LO;
+                piano.banks[idx / KPB].release_ringing(idx % KPB)
+            };
+            let notes = [36, 60, 72, 90];
+            piano.set_pedal(true);
+            for note in notes {
+                piano.note_on(note, 0.72);
+            }
+            piano.set_sostenuto(true, true);
+            piano.process(4_096);
+            for note in notes {
+                piano.note_off(note);
+            }
+            piano.process(2_048);
+            assert!(notes.iter().all(|&note| !ringing(&piano, note)));
+            piano.set_pedal(false);
+            piano.process(2_048);
+            assert!(notes.iter().all(|&note| !ringing(&piano, note)));
+            piano.set_sostenuto(false, false);
+            piano.process(4_096);
+            for note in notes {
+                assert_eq!(ringing(&piano, note), note < 90, "{note} at {fs} Hz");
+            }
+            piano.note_on(60, 0.65);
+            piano.process(CHUNK);
+            assert!(ringing(&piano, 60));
+            piano.all_off();
+            piano.process(512);
+            assert!(notes.iter().all(|&note| !ringing(&piano, note)));
+            assert!(piano.out_l[..512].iter().all(|&sample| sample == 0.0));
+        }
     }
 
     #[test]

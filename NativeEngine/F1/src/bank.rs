@@ -33,7 +33,7 @@
 
 use crate::damper::FeltBank;
 use crate::design::*;
-use crate::duplex::Resonators;
+use crate::resonators::Resonators;
 use crate::simd::F4;
 use crate::voice::Voice;
 
@@ -209,6 +209,9 @@ pub struct Bank {
     damper_low_coefficient: K,
     damper_felt: FeltBank,
     damper_pan: [K; 2],
+    release_modes: [Resonators; 3],
+    release_active: [bool; KPB],
+    release_gain: K,
     eta: V,
     tension: K,
     tension_target: K,
@@ -380,6 +383,9 @@ impl Bank {
             damper_low_coefficient: F4::zero(),
             damper_felt: FeltBank::new(),
             damper_pan: [F4::zero(); 2],
+            release_modes: std::array::from_fn(|_| Resonators::new()),
+            release_active: [false; KPB],
+            release_gain: F4::zero(),
             eta: zero,
             tension: F4::zero(),
             tension_target: F4::zero(),
@@ -492,6 +498,7 @@ impl Bank {
         self.rocking_pole.set(k, ((t - 1.0) / (t + 1.0)) as f32);
         self.damper_low_coefficient.set(k, v.damper_low_coefficient);
         self.damper_felt.install(k, &v.key, self.dt, v.damper_seated_loss);
+        self.tune_release(k, v, 1.0);
         let pan = 0.85 * (v.key.bridge_pos - 0.5);
         self.damper_pan[0].set(k, (0.5 * (1.0 - pan)).sqrt() as f32);
         self.damper_pan[1].set(k, (0.5 * (1.0 + pan)).sqrt() as f32);
@@ -506,6 +513,13 @@ impl Bank {
         self.nap = self.kap.iter().copied().max().unwrap();
         self.nbq = self.kbq.iter().copied().max().unwrap();
         self.blk = self.kblk.iter().copied().min().unwrap().max(1);
+    }
+
+    fn tune_release(&mut self, k: usize, voice: &Voice, pitch: f64) {
+        let modes = crate::damper::release_modes(&voice.key, self.dt.recip(), pitch);
+        for (resonator, mode) in self.release_modes.iter_mut().zip(modes) {
+            resonator.set(k, mode);
+        }
     }
 
     pub(crate) fn tune_strings(&mut self, k: usize, voice: &Voice, pitch: f64, trim: f64, strike_shift: f64) {
@@ -537,6 +551,7 @@ impl Bank {
         self.applied_tuning[k] = tuning;
         self.room = 0;
         if pitch != previous.0 {
+            self.tune_release(k, voice, pitch);
             let segments = crate::duplex::segments(&voice.key, 1.0 / self.dt, pitch);
             for (resonator, segment) in self.duplex.iter_mut().zip(segments) {
                 resonator.set(k, segment);
@@ -565,9 +580,19 @@ impl Bank {
         self.applied_tuning[k].0 == pitch
     }
 
-    pub(crate) fn set_tail_pickup(&mut self, k: usize, gain: f32, held: bool) {
+    pub(crate) fn sync_tail(&mut self, k: usize, v: &Voice, gain: f32, resonance: f32) {
+        // A re-strike stops the drive, but lets the existing modes ring out.
+        let driving = resonance > 0.0 && v.released_strike() && v.key.damper_shape.is_some() && v.damp_target < 1.0;
+        if self.release_active[k] && !driving && !self.release_ringing(k) {
+            for mode in &mut self.release_modes {
+                mode.clear(k);
+            }
+            self.release_active[k] = false;
+        }
+        self.release_active[k] |= driving;
+        self.release_gain.set(k, if driving { resonance } else { 0.0 });
         self.tail_target.set(k, gain);
-        self.tail_slew.set(k, if held { self.tail_fall } else { self.tail_rise });
+        self.tail_slew.set(k, if v.held { self.tail_fall } else { self.tail_rise });
         // Settle to exact bypass once the fade is inaudible.
         if gain == 0.0 && self.tail_pickup.get(k) < 1.0e-6 {
             self.tail_pickup.set(k, 0.0);
@@ -667,6 +692,11 @@ impl Bank {
         self.rocking_state.set(k, 0.0);
         self.rocking_delay.set(k, 0.0);
         self.damper_felt.clear(k);
+        self.release_active[k] = false;
+        self.release_gain.set(k, 0.0);
+        for mode in &mut self.release_modes {
+            mode.clear(k);
+        }
         for end in &mut self.duplex {
             end.clear(k);
         }
@@ -683,6 +713,10 @@ impl Bank {
 
     pub(crate) fn duplex_ringing(&self, key: usize) -> bool {
         self.duplex.iter().any(|end| end.ringing(key))
+    }
+
+    pub(crate) fn release_ringing(&self, key: usize) -> bool {
+        self.release_modes.iter().any(|mode| mode.ringing(key))
     }
 
     /// Dispersion sections computed per string (first-order, second-order).
@@ -756,6 +790,7 @@ impl Bank {
         let mut hammers = voices.iter().any(Voice::hammer_moving);
         let longs = self.long_on.iter().any(|&b| b);
         let shaped_felt = self.damper_felt.has_contact_model();
+        let release = self.release_active.iter().any(|&active| active);
         let interpolate_strike = self.fractional_strike.iter().any(|&enabled| enabled);
         let closing_felt = shaped_felt && (self.dg - self.dg_tgt).to_array().iter().any(|&gap| gap > 1e-4);
         // value index of the row written in the first sample, per line group
@@ -899,6 +934,15 @@ impl Bank {
             out[0] += self.gl * pickup + self.string_pan[0] * onset;
             out[1] += self.gr * pickup + self.string_pan[1] * onset;
             out[2] += self.lp_s * self.passive_gain;
+            if let Some(contact) = contact.filter(|_| release) {
+                // The live bridge wave carries strike strength, beating and
+                // decay. No extra impulse on a silent key or an open damper.
+                let drive = xk * contact.pressure * self.release_gain;
+                let [fundamental, octave, sixth] = &mut self.release_modes;
+                let tail = fundamental.step(drive) + octave.step(drive) + sixth.step(drive);
+                out[0] += self.damper_pan[0] * tail;
+                out[1] += self.damper_pan[1] * tail;
+            }
             // Banks group keys with the same string count on this scale.
             // Single wound strings have zero pickup, including their second
             // polarization. Common-mode motion already drives the board.
