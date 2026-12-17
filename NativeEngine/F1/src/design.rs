@@ -3,6 +3,7 @@
 //! The string filters are designed at startup. Live tuning changes the loop
 //! delay while retaining those filters.
 
+use crate::{concert::ConcertGrand, string_scale};
 use std::f64::consts::PI;
 
 pub const A4_MIN: f64 = 415.0;
@@ -294,38 +295,30 @@ impl EndReflection {
 
 /// Nominal wire gauges for this grand scale, in millimetres. Only the
 /// steel core bears longitudinal tension; the helical wrap adds mass.
-fn apply_acoustic_wire(key: &mut KeyParams) {
-    const STEEL_DENSITY: f64 = 7850.0;
-    const COPPER_DENSITY: f64 = 8960.0;
-    const STEEL_MODULUS: f64 = 2.0e11;
-    let note = key.midi as f64;
-    let core_mm = interp(note, &[
-        (21.0, 1.80), (27.0, 1.42), (33.0, 1.08), (36.0, 0.98),
-        (44.0, 1.02), (46.0, 1.28), (60.0, 1.03), (72.0, 0.99),
-        (84.0, 0.96), (96.0, 0.92), (108.0, 0.82),
-    ], true);
-    let wrap_mm = interp(note, &[
-        (21.0, 1.08), (27.0, 0.64), (33.0, 0.38), (36.0, 0.27),
-        (44.0, 0.15), (46.0, 0.0),
-    ], false);
-    let core_radius = 0.0005 * core_mm;
-    let area = PI * core_radius.powi(2);
-    let outer_radius = core_radius + 0.001 * wrap_mm;
-    let copper = 0.84 * COPPER_DENSITY * PI * (outer_radius.powi(2) - core_radius.powi(2));
-    let density = STEEL_DENSITY * area + copper;
-    let speed = 2.0 * key.length * key.f1;
-    let tension = density * speed * speed;
-    key.winding_mass_share = copper / density;
-    // Model extra flexural loss at the contact between the winding and core.
-    // Scale the frequency-dependent term, leaving the broadband decay fit in place.
+fn apply_acoustic_wire(key: &mut KeyParams, grand: ConcertGrand) {
+    let nominal = string_scale::nominal(key.midi, key.length).physics(key.f1, false);
+    let nominal_b = key.b_inh * (nominal.inharmonicity / key.b_inh).powf(0.30);
+    let physics = if let Some(wire) = string_scale::concert_wire(grand, key.midi) {
+        key.length = wire.length;
+        let physics = wire.physics(key.f1, true);
+        // Retain the fitted termination contribution while shifting dispersion
+        // in the direction predicted by the new core, length and tension.
+        let bending_ratio = (physics.inharmonicity / nominal.inharmonicity).clamp(0.35, 3.0);
+        key.b_inh = nominal_b * bending_ratio.sqrt();
+        // Blend the change in flexural loss with the measured decay fit.
+        key.b3 *= bending_ratio.powf(0.25);
+        physics
+    } else {
+        key.b_inh = nominal_b;
+        nominal
+    };
+    key.z = physics.impedance;
+    key.ea = physics.stiffness;
+    key.f_long = physics.longitudinal_hz;
+    key.winding_mass_share = physics.copper_share;
+    // The copper helix adds mass and flexural loss. The core carries the
+    // longitudinal load and supplies the bending stiffness.
     key.b3 *= 1.0 + 0.60 * key.winding_mass_share;
-    key.z = density * speed;
-    key.ea = STEEL_MODULUS * area;
-    key.f_long = (key.ea / density).sqrt() / (2.0 * key.length);
-    // Retain the measured end-support contribution to dispersion. The
-    // free-span estimate uses the bending inertia of the steel core.
-    let wire_b = PI.powi(2) * key.ea * core_radius.powi(2) / (4.0 * tension * key.length.powi(2));
-    key.b_inh *= (wire_b / key.b_inh).powf(0.30);
 }
 
 /// Register-dependent flexural loss before the winding contribution.
@@ -339,7 +332,7 @@ pub(crate) fn acoustic_flexural_loss(midi: usize) -> f64 {
 }
 
 /// Per-instrument variation of the multi-string unison.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Unison {
     Reference,
     Acoustic,
@@ -354,7 +347,12 @@ impl Unison {
     }
 
     pub(crate) fn key_params(self, midi: usize) -> KeyParams {
-        let mut key = key_params(midi);
+        self.key_params_for(midi, ConcertGrand::F1)
+    }
+
+    pub(crate) fn key_params_for(self, midi: usize, grand: ConcertGrand) -> KeyParams {
+        let grand = if self == Self::Acoustic { grand } else { ConcertGrand::F1 };
+        let mut key = key_params_with_strings(midi, string_scale::struck_strings(grand, midi));
         if midi >= self.first_undamped_note() {
             key.damper_t60 = 0.0;
         }
@@ -369,7 +367,7 @@ impl Unison {
                     (84.0, 2.30),
                 ], false);
             }
-            apply_acoustic_wire(&mut key);
+            apply_acoustic_wire(&mut key, grand);
             key.front_support = if midi < 72 { FrontSupport::Agraffe } else { FrontSupport::Capo };
             let seed = midi as u32 * 32;
             key.hammer_k *= 0.97 + 0.06 * hash01(seed + 1);
@@ -464,6 +462,10 @@ fn stretch_cents(m: usize) -> f64 {
 }
 
 pub fn key_params(midi: usize) -> KeyParams {
+    key_params_with_strings(midi, string_scale::struck_strings(ConcertGrand::F1, midi))
+}
+
+fn key_params_with_strings(midi: usize, count: usize) -> KeyParams {
     let m = midi as f64;
     let f1 = A4_DEFAULT * 2f64.powf((m - 69.0) / 12.0 + stretch_cents(midi) / 1200.0);
 
@@ -537,7 +539,7 @@ pub fn key_params(midi: usize) -> KeyParams {
     let df = sigma_c / (2.0 * PI) * (0.25 + 0.6 * hash01(seed + 1));
     let d = 0.5 * 1731.234 * df / f1; // half spread [cents]
     let (n_wg, n_struck, detune, coupling, strike, pol_leak);
-    if midi <= 32 {
+    if count == 1 {
         // One wound string: vertical + horizontal polarisation.
         n_wg = 2;
         n_struck = 1;
@@ -545,7 +547,7 @@ pub fn key_params(midi: usize) -> KeyParams {
         coupling = [1.0, 0.22, 0.0];
         strike = [1.0, 0.0, 0.0];
         pol_leak = 0.14;
-    } else if midi <= 44 {
+    } else if count == 2 {
         n_wg = 2;
         n_struck = 2;
         detune = [-d, d, 0.0];

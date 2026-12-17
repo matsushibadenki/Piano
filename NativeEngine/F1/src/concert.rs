@@ -1,8 +1,9 @@
-//! Concert voicings of the shared grand scale. The radiation curves follow
+//! Concert voicings of the piano engine. The radiation curves follow
 //! relative trends in the Nagoya, Tokyo and Berlin comparison recordings.
 //! Hammer and string settings are effective model coefficients.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(usize)]
 pub enum ConcertGrand {
     F1,
     Cfx,
@@ -21,6 +22,8 @@ pub(crate) struct StrikeVoicing {
 }
 
 impl ConcertGrand {
+    pub const ALL: [Self; 4] = [Self::F1, Self::Cfx, Self::ModelD, Self::D282];
+
     /// Broad spectral balance of the radiated instrument at the microphones.
     /// Linear pressure gains from bass through body, presence and brilliance.
     pub(crate) fn pickup(self) -> [f32; 4] {

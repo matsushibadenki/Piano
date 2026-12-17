@@ -257,8 +257,7 @@ pub unsafe extern "C" fn piano_f1_set_parameter(piano: *mut PianoF1, address: u3
         address::ROOM_DECAY => piano.engine.set_room_decay(0.25 + 3.0 * value),
         address::ROOM_PROFILE => piano.engine.set_room_profile((3.0 * value).round() as usize),
         address::CONCERT_GRAND => {
-            piano.engine.set_concert_grand([ConcertGrand::F1, ConcertGrand::Cfx, ConcertGrand::ModelD, ConcertGrand::D282]
-                [(3.0 * value).round() as usize]);
+            piano.engine.set_concert_grand(ConcertGrand::ALL[(3.0 * value).round() as usize]);
         }
         address::TOUCH_CURVE => piano.engine.touch_exponent = 2.0_f64.powf(1.0 - 2.0 * value),
         address::PEDAL_START | address::PEDAL_FULL => piano.engine.set_pedal_range(

@@ -50,7 +50,7 @@ Ongaku-Piano uses [Anime.js 5.0.0](https://github.com/juliangarnier/anime/releas
 
 ## Concert voicings
 
-The four-way **Concert voicing** switch changes the instrument. On a held chord, the structural response and microphone balance crossfade over 25 ms. Play the chord again to hear the new hammer attack and string decay. F1 uses the base soundboard. CFX, D-274 and D-282 add separate structural models on the shared string scale. Bridge bending drives the soundboard, and the rim and braces couple that motion to the cast-iron plate. The shared engine varies hammer voicing, string loss, bridge coupling and four bands of radiated sound by model. The same switch is available as an indexed AUv3 parameter.
+The four-way **Concert voicing** switch changes the instrument. On a held chord, the structural response and microphone balance crossfade over 25 ms. Play the chord again to hear the new hammer and string scale. F1 uses the base soundboard. CFX, D-274 and D-282 use individual string scales and structural models. Bridge bending drives the soundboard, and the rim and braces couple that motion to the cast-iron plate. The same switch is available as an indexed AUv3 parameter.
 
 The three concert profiles use relative spectral differences from the joint Nagoya, Tokyo and Berlin recording study. The calibration compares the Bach BWV 826 Sinfonia played by Shion Ota and Mo Zhou at matching stereo microphone positions A and H, with each take normalized to its 420–1,000 Hz energy. Zhou's Brahms Op. 118 No. 1 takes serve as a separate check. The recordings inform the spectral balance. Felt, hammer mass and string losses are effective model values because the performances also vary in touch, pedaling and lid setup. [Comparison recordings](https://www.soundmedia.jp/nuaudktua/) · [Recording setup](https://www.soundmedia.jp/nuaudktua/pressrelease.html)
 
@@ -183,7 +183,13 @@ The standalone app renders stereo through AVAudioEngine at 44.1–48 kHz, depend
 | A1–G♯2 | Two strings |
 | A2–C8 | Three strings |
 
-The acoustic scale models a steel core with a copper wrap in the bass and bare steel from B♭2 upwards. Nominal wire gauges and speaking length determine mass per metre, impedance, and bending stiffness. The upper bass has extra string excitation around the bridge break so its audible harmonics carry through a chord.
+The F1 scale models a steel core with a copper wrap in the bass and bare steel from B♭2 upwards. In each concert scale, speaking length, steel-core diameter and copper mass determine nominal tension at the target fundamental. The resulting impedance affects the hammer and bridge. Bending stiffness and tension shift the dispersion of the string loops, and copper mass affects both longitudinal resonance and the loss of upper partials. The player’s tuning and inharmonicity controls also apply to each scale.
+
+| Concert scale | Copper-wound keys (one / two / three strings) | Data used |
+| --- | --- | --- |
+| Yamaha CFX | 20 (8 / 5 / 7) | Plain-wire gauges and string counts from the 2012 parts handbook. Speaking lengths and copper wrap dimensions are estimated, with a longer middle and upper register informed by Yamaha’s description of the later bridge. [Parts handbook, sections 8-11 and 8-12](https://www.scribd.com/document/700865474/A-Yamaha-Piano-Spare-Parts-Handbook) · [Yamaha’s 2022 CFX announcement](https://www.yamaha.com/en/news_release/2022/22030201/) |
+| Steinway D-274 | 20 (8 / 5 / 7) | The published 2.010 m longest speaking length and selected dimensions from an INRIA Steinway D-based scale. Its effective bass density was converted into copper mass around a steel core. [Steinway specifications](https://steinway.co.uk/piano/model-d/) · [INRIA RT-0425, appendix A](https://www.researchgate.net/publication/265569903_Physical_parameters_for_piano_modeling) · [Model D string counts](https://forum.modartt.com/viewtopic.php?id=1650) |
+| C. Bechstein D-282 | 17 (8 / 6 / 3) | The published 2.123 m and 1.9065 m maximum bass and middle lengths anchor the scale. Intermediate lengths and wire dimensions are estimated. [C. Bechstein technical specification](https://bechstein.com/wp-content/uploads/2026/06/2026_CB_Tech_Specs_Concert_D-282_DE.pdf#page=13) |
 
 Each key has a hammer-speed curve calibrated at 15 touch levels at 44.1, 48, 88.2 and 96 kHz. The calibration compares the first 300 ms of each dry note with nearby keys, combining stereo energy and estimated loudness. It reduces abrupt changes along a scale while keeping the hammer speed increasing with touch. To regenerate the table after changing the instrument, run `cargo run --offline --release --manifest-path NativeEngine/Cargo.toml -p piano-engine --example regulate`.
 

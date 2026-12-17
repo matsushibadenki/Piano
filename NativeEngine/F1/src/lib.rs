@@ -19,6 +19,7 @@ mod resonators;
 pub mod room;
 pub mod simd;
 pub mod soundboard;
+mod string_scale;
 mod structure;
 pub mod sustain;
 pub mod voice;

@@ -269,7 +269,7 @@ pub struct Bank {
     /// moved back (a lower bound).
     room: u32,
     buf: Vec<f32>,
-    /// Strings in use per key, and string vectors in use.
+    /// Strings in use per key, and string vectors reserved in this bank.
     n_wg: [usize; KPB],
     ns: usize,
     /// Per key: dispersion sections and shortest bridge-side round trip of
@@ -452,7 +452,8 @@ impl Bank {
     /// its full design, or the one for strings that only ring along.
     pub fn install(&mut self, k: usize, v: &Voice, light: bool) {
         let strings = if light { &v.light } else { &v.strings };
-        assert_eq!(strings.len(), self.n_wg[k]);
+        assert!(strings.len() <= self.ns);
+        self.n_wg[k] = strings.len();
         let (mut nap, mut nbq, mut blk) = (0, 0, CHUNK);
         for (s, d) in strings.iter().enumerate() {
             assert!(d.m_ap <= MAX_AP && d.bq.len() <= MAX_BQ);
@@ -475,6 +476,14 @@ impl Bank {
             nap = nap.max(d.m_ap);
             nbq = nbq.max(d.bq.len());
             blk = blk.min(d.nr);
+        }
+        for s in strings.len()..self.ns {
+            self.lines[2 * s].set_delay(k, 1);
+            self.lines[2 * s + 1].set_delay(k, 1);
+            self.loss_g[s].set(k, 0.0);
+            self.loss_p[s].set(k, 0.0);
+            self.w[s].set(k, 0.0);
+            self.wn[s * KPB + k] = 0.0;
         }
         self.z.set(k, v.z as f32);
         self.front_lp.set(k, (1.0 - v.front_reflection.pole) as f32);
@@ -791,6 +800,7 @@ impl Bank {
         let longs = self.long_on.iter().any(|&b| b);
         let shaped_felt = self.damper_felt.has_contact_model();
         let release = self.release_active.iter().any(|&active| active);
+        let third_string = F4::from_array(self.n_wg.map(|strings| if strings == 3 { 1.0 } else { 0.0 }));
         let interpolate_strike = self.fractional_strike.iter().any(|&enabled| enabled);
         let closing_felt = shaped_felt && (self.dg - self.dg_tgt).to_array().iter().any(|&gap| gap > 1e-4);
         // value index of the row written in the first sample, per line group
@@ -943,10 +953,11 @@ impl Bank {
                 out[0] += self.damper_pan[0] * tail;
                 out[1] += self.damper_pan[1] * tail;
             }
-            // Banks group keys with the same string count on this scale.
-            // Single wound strings have zero pickup, including their second
-            // polarization. Common-mode motion already drives the board.
-            let difference = (a[0] + f[0]) - (a[NS - 1] + f[NS - 1]);
+            // Use the last real string in each lane even when a bank spans
+            // the bichord/trichord break. Singles have zero rocking pickup.
+            let second = a[1] + f[1];
+            let outer = if NS == 3 { second + third_string * ((a[2] + f[2]) - second) } else { second };
+            let difference = (a[0] + f[0]) - outer;
             self.rocking_state += self.lp_c * (self.rocking_gain * difference - self.rocking_state);
             let lagged = self.rocking_state * self.rocking_pole + self.rocking_delay;
             self.rocking_delay = self.rocking_state - self.rocking_pole * lagged;

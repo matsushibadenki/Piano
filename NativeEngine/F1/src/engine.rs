@@ -31,6 +31,7 @@ use crate::lid::Lid;
 use crate::room::{RoomReverb, NF};
 use crate::soundboard::{Soundboard, NOUT};
 use crate::structure::Structure;
+use crate::string_scale;
 use crate::voice::{Voice, LEVER_STEP};
 use std::sync::Arc;
 
@@ -286,8 +287,18 @@ impl Engine {
         // Reserve delay space for the lowest pitch, including temperament,
         // stretch and unison offsets.
         let period = |i: usize| (1.06 * fs / (voices[i].key.f1 * A4_MIN / A4_DEFAULT)).ceil() as usize;
+        let capacity = |i: usize| {
+            let strings = voices[i].n_strings();
+            if unison == Unison::Acoustic {
+                let midi = i + MIDI_LO;
+                ConcertGrand::ALL.iter().map(|&grand| string_scale::struck_strings(grand, midi))
+                    .fold(strings, usize::max)
+            } else {
+                strings
+            }
+        };
         let mut banks: Vec<Bank> = (0..NKEYS / KPB)
-            .map(|b| Bank::new(fs, std::array::from_fn(|k| period(b * KPB + k)), std::array::from_fn(|k| voices[b * KPB + k].n_strings())))
+            .map(|b| Bank::new(fs, std::array::from_fn(|k| period(b * KPB + k)), std::array::from_fn(|k| capacity(b * KPB + k))))
             .collect();
         for (b, bank) in banks.iter_mut().enumerate() {
             bank.set_zones(voices[b * KPB..(b + 1) * KPB].iter().map(|v| v.zone).min().unwrap());
@@ -471,30 +482,36 @@ impl Engine {
         v
     }
 
-    /// Prepare the bounded stiffness and unison settings off the render thread.
+    /// Prepare the concert scales and bounded stiffness/unison combinations
+    /// before the render thread starts.
     pub fn prepare_voicings(&mut self) {
         if !self.voicings.is_empty() {
             return;
         }
-        // Build the three stiffness families in parallel during setup.
-        // Only immutable hammer tables are shared with the existing voices.
+        let grands = if self.unison == Unison::Acoustic {
+            ConcertGrand::ALL.as_slice()
+        } else {
+            &ConcertGrand::ALL[..1]
+        };
+        // Each worker shares immutable hammer tables with the existing voices.
         let engine = &*self;
         self.voicings = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..3)
-                .map(|stiffness| scope.spawn(move || engine.prepare_stiffness(stiffness)))
+            let workers: Vec<_> = grands.iter()
+                .flat_map(|&grand| (0..3).map(move |stiffness| (grand, stiffness)))
+                .map(|(grand, stiffness)| scope.spawn(move || engine.prepare_stiffness(grand, stiffness)))
                 .collect();
             workers.into_iter().flat_map(|worker| worker.join().expect("string setup")).collect()
         });
     }
 
-    fn prepare_stiffness(&self, stiffness: usize) -> Vec<Vec<Option<Voice>>> {
+    fn prepare_stiffness(&self, grand: ConcertGrand, stiffness: usize) -> Vec<Vec<Option<Voice>>> {
         (0..3).map(|unison| {
             (MIDI_LO..MIDI_LO + NKEYS).map(|midi| {
-                if stiffness == 1 && unison == 1 {
+                if grand == ConcertGrand::F1 && stiffness == 1 && unison == 1 {
                     return None;
                 }
 
-                let mut key = self.unison.key_params(midi);
+                let mut key = self.unison.key_params_for(midi, grand);
                 key.b_inh *= [0.72, 1.0, 1.35][stiffness];
                 if key.n_struck > 1 {
                     let detune = &mut key.detune[..key.n_struck];
@@ -527,9 +544,18 @@ impl Engine {
         }
     }
 
+    fn selected_setup(&self) -> usize {
+        let model_offset = if self.unison == Unison::Acoustic && !self.voicings.is_empty() {
+            9 * self.concert_grand as usize
+        } else {
+            0
+        };
+        model_offset + self.selected_voicing
+    }
+
     fn apply_voicing(&mut self, idx: usize, light: bool) {
         let old_setup = self.installed_voicing[idx];
-        let new_setup = self.selected_voicing;
+        let new_setup = self.selected_setup();
         if old_setup == new_setup {
             self.set_design(idx, light);
             return;
@@ -1333,7 +1359,8 @@ impl Engine {
             self.out_r[off + t] = soft_clip(r * gain);
         }
 
-        // Retire silent strings, or retune them if a pedal keeps them open.
+        // Retire silent strings, or update them if a pedal keeps them open.
+        let selected_setup = self.selected_setup();
         let mut i = 0;
         while i < self.active.len() {
             let idx = self.active[i];
@@ -1353,7 +1380,10 @@ impl Engine {
                     continue;
                 }
                 let pitch = self.pitch_ratios[idx];
-                if !b.pitch_matches(slot, pitch) {
+                if self.installed_voicing[idx] != selected_setup {
+                    self.apply_voicing(idx, true);
+                    self.activate(idx, self.strike_shift);
+                } else if !b.pitch_matches(slot, pitch) {
                     b.tune_strings(slot, v, pitch, self.string_detune, self.strike_shift);
                 }
             }
@@ -1676,6 +1706,46 @@ mod action_tests {
             engine.all_off();
             engine.process(CHUNK);
             assert!(engine.out_l[..CHUNK].iter().all(|sample| *sample == 0.0));
+        }
+    }
+
+    #[test]
+    fn concert_scales_replace_the_struck_strings_without_rebuilding_held_notes() {
+        let mut piano = Engine::with_unison(48_000.0, Unison::Acoustic);
+        piano.prepare_voicings();
+        piano.set_tuning(442.0, 0.0, Temperament::Equal);
+        let note = 34;
+        let idx = note - MIDI_LO;
+        let bank = idx / KPB;
+        let slot = idx % KPB;
+        piano.note_on(note, 0.65);
+        piano.process(4_096);
+        assert_eq!(piano.voices[idx].key.n_struck, 2);
+
+        for (grand, strings, stiffness, unison) in [
+            (ConcertGrand::Cfx, 3, 2, 0),
+            (ConcertGrand::ModelD, 3, 0, 2),
+            (ConcertGrand::D282, 2, 1, 1),
+            (ConcertGrand::F1, 2, 1, 1),
+        ] {
+            let old_length = piano.voices[idx].key.length;
+            piano.set_concert_grand(grand);
+            piano.select_voicing(stiffness, unison);
+            piano.process(2_048);
+            assert_eq!(piano.voices[idx].key.length, old_length);
+
+            piano.note_off(note);
+            piano.process(2_048);
+            piano.note_on(note, 0.65);
+            piano.process(4_096);
+            let key = &piano.voices[idx].key;
+            let base = Unison::Acoustic.key_params_for(note, grand);
+            assert_eq!(key.n_struck, strings);
+            assert_eq!(key.length, base.length);
+            assert_eq!(key.b_inh, base.b_inh * [0.72, 1.0, 1.35][stiffness]);
+            assert!(piano.banks[bank].pitch_matches(slot, piano.pitch_ratios[idx]));
+            assert!(piano.out_l.iter().all(|sample| sample.is_finite()));
+            assert!(piano.out_l.iter().any(|sample| sample.abs() > 0.001));
         }
     }
 
